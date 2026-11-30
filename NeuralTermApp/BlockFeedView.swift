@@ -2,40 +2,87 @@ import AppKit
 import NeuralTermCore
 import SwiftUI
 
+private enum UnifiedFeedItem: Identifiable {
+    case command(CommandBlock)
+    case ai(AIAssistantBlock)
+
+    var id: UUID {
+        switch self {
+        case .command(let b): return b.id
+        case .ai(let a): return a.id
+        }
+    }
+
+    var sortDate: Date {
+        switch self {
+        case .command(let b): return b.startedAt
+        case .ai(let a): return a.createdAt
+        }
+    }
+}
+
 struct BlockFeedView: View {
     let session: TerminalSessionController
+
+    private var timelineItems: [UnifiedFeedItem] {
+        let cmdItems = session.blockStore.blocks.map { UnifiedFeedItem.command($0) }
+        let aiItems = session.aiBlocks.map { UnifiedFeedItem.ai($0) }
+        return (cmdItems + aiItems).sorted { $0.sortDate < $1.sortDate }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if session.blockStore.blocks.isEmpty {
+                    if timelineItems.isEmpty {
                         welcomeHeader
                     } else {
-                        ForEach(session.blockStore.blocks) { block in
-                            InPlaceCommandBlockCard(
-                                block: block,
-                                diagnosis: session.diagnoses[block.id],
-                                onCopyCommand: {
-                                    copyToPasteboard(block.command)
-                                },
-                                onCopyOutput: {
-                                    copyToPasteboard(block.output)
-                                },
-                                onRerun: {
-                                    session.executeShellCommand(block.command)
-                                },
-                                onDiagnose: {
-                                    session.diagnose(block: block)
-                                },
-                                onDismissDiagnosis: {
-                                    session.dismissDiagnosis(for: block.id)
-                                },
-                                onFillSuggestedCommand: { cmd in
-                                    session.inputText = cmd
-                                }
-                            )
-                            .id(block.id)
+                        ForEach(timelineItems) { item in
+                            switch item {
+                            case .command(let block):
+                                InPlaceCommandBlockCard(
+                                    block: block,
+                                    diagnosis: session.diagnoses[block.id],
+                                    onCopyCommand: {
+                                        copyToPasteboard(block.command)
+                                    },
+                                    onCopyOutput: {
+                                        copyToPasteboard(block.output)
+                                    },
+                                    onRerun: {
+                                        session.executeShellCommand(block.command)
+                                    },
+                                    onDiagnose: {
+                                        session.diagnose(block: block)
+                                    },
+                                    onDismissDiagnosis: {
+                                        session.dismissDiagnosis(for: block.id)
+                                    },
+                                    onFillSuggestedCommand: { cmd in
+                                        session.inputText = cmd
+                                    }
+                                )
+                                .id(block.id)
+
+                            case .ai(let aiBlock):
+                                AIAssistantBlockCard(
+                                    aiBlock: aiBlock,
+                                    suggestedCommand: session.extractSuggestedCommand(from: aiBlock.responseText),
+                                    onFillCommand: { cmd in
+                                        session.inputText = cmd
+                                    },
+                                    onRunCommand: { cmd in
+                                        session.executeShellCommand(cmd)
+                                    },
+                                    onOpenSettings: {
+                                        session.shouldOpenAISettings = true
+                                    },
+                                    onDismiss: {
+                                        session.dismissAIBlock(aiBlock.id)
+                                    }
+                                )
+                                .id(aiBlock.id)
+                            }
                         }
                     }
 
@@ -46,12 +93,15 @@ struct BlockFeedView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
-            .onChange(of: session.blockStore.blocks.count) { _, _ in
+            .onChange(of: timelineItems.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) {
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
             }
             .onChange(of: session.blockStore.blocks.last?.output.count ?? 0) { _, _ in
+                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+            .onChange(of: session.aiBlocks.last?.responseText.count ?? 0) { _, _ in
                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
             }
         }
@@ -431,5 +481,122 @@ private struct InlineDiagnosisCard: View {
             }
         }
         return nil
+    }
+}
+
+private struct AIAssistantBlockCard: View {
+    let aiBlock: AIAssistantBlock
+    let suggestedCommand: String?
+    let onFillCommand: (String) -> Void
+    let onRunCommand: (String) -> Void
+    let onOpenSettings: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                Text("AI 助手 · \(aiBlock.modelName)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+
+                if aiBlock.redactionCount > 0 {
+                    Text("已脱敏 \(aiBlock.redactionCount) 处密钥")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+
+                Spacer()
+
+                if aiBlock.isLoading {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text(aiBlock.thinkingChars > 0 && aiBlock.responseText.isEmpty ? "思考中 (\(aiBlock.thinkingChars) 字)…" : "生成中…")
+                            .font(.caption2)
+                            .foregroundStyle(.blue)
+                    }
+                }
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("#")
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.blue)
+                Text(aiBlock.prompt)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
+
+            if let error = aiBlock.errorMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+
+                    Button("检查 AI 模型与接口设置") {
+                        onOpenSettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            } else if !aiBlock.responseText.isEmpty {
+                Text(aiBlock.responseText)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
+
+                if let cmd = suggestedCommand {
+                    HStack(spacing: 8) {
+                        Button {
+                            onFillCommand(cmd)
+                        } label: {
+                            Label("填入输入框", systemImage: "arrow.turn.down.left")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            onRunCommand(cmd)
+                        } label: {
+                            Label("立即执行", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            } else if aiBlock.isLoading {
+                Text(aiBlock.thinkingChars > 0 ? "模型思考中，请稍候…" : "已发送请求，等待 \(aiBlock.modelName) 响应…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.blue.opacity(0.3), lineWidth: 1)
+        )
     }
 }

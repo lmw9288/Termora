@@ -148,7 +148,17 @@ struct ModernInputEditorView: View {
                 )
                 .frame(minHeight: 24, maxHeight: 110)
 
-                if !session.isInputAIMode {
+                if session.isInputAIMode {
+                    Button {
+                        session.submitInputEditor()
+                    } label: {
+                        Label("发送", systemImage: "paperplane.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(session.isGeneratingInlineAI)
+                } else {
                     Button {
                         session.activateAIHelper()
                     } label: {

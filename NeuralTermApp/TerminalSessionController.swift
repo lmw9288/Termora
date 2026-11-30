@@ -177,6 +177,26 @@ final class BlockDiagnosisState {
 
 @MainActor
 @Observable
+final class AIAssistantBlock: Identifiable {
+    let id = UUID()
+    let prompt: String
+    let modelName: String
+    let createdAt: Date
+    var responseText: String = ""
+    var thinkingChars: Int = 0
+    var isLoading: Bool = true
+    var errorMessage: String?
+    var redactionCount: Int = 0
+
+    init(prompt: String, modelName: String, createdAt: Date = Date()) {
+        self.prompt = prompt
+        self.modelName = modelName
+        self.createdAt = createdAt
+    }
+}
+
+@MainActor
+@Observable
 final class TerminalSessionController: Identifiable {
     let id = UUID()
     let emulator = TerminalEmulator(cols: 100, rows: 32)
@@ -224,8 +244,10 @@ final class TerminalSessionController: Identifiable {
     var searchMatches: [TerminalSearchMatch] = []
     var activeSearchMatchIndex: Int = 0
 
-    // Per-Block Inline Diagnosis
+    // Per-Block Inline Diagnosis & Feed AI Conversation Blocks
     var diagnoses: [UUID: BlockDiagnosisState] = [:]
+    var aiBlocks: [AIAssistantBlock] = []
+    var shouldOpenAISettings: Bool = false
 
     private let pty = PTYSession()
     private let scanner = SemanticStreamScanner()
@@ -283,6 +305,7 @@ final class TerminalSessionController: Identifiable {
     func restartShell(cols: Int = 100, rows: Int = 32) {
         pty.terminate()
         blockStore.clear()
+        aiBlocks.removeAll()
         diagnoses.removeAll()
         detectedBastionPrompt = nil
         isAutoPassthroughActive = false
@@ -534,8 +557,11 @@ final class TerminalSessionController: Identifiable {
         completionSuggestions.removeAll()
 
         if trimmed.hasPrefix("#") {
-            let nlPrompt = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            let nlPrompt = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
             if !nlPrompt.isEmpty {
+                inputText = ""
+                historyCursor = nil
+                draftBeforeHistory = ""
                 generateInlineCommand(from: nlPrompt)
             }
             return
@@ -552,6 +578,7 @@ final class TerminalSessionController: Identifiable {
         guard !cmd.isEmpty else { return }
         if cmd == "clear" {
             blockStore.clear()
+            aiBlocks.removeAll()
         }
         if commandHistory.last != cmd {
             commandHistory.append(cmd)
@@ -621,8 +648,13 @@ final class TerminalSessionController: Identifiable {
     // MARK: - AI Flows
 
     func generateInlineCommand(from prompt: String) {
+        let aiBlock = AIAssistantBlock(prompt: prompt, modelName: settings.modelName)
+        aiBlocks.append(aiBlock)
+
         guard let provider = settings.makeProvider() else {
-            inlineAIError = "无效的 LLM Base URL，请点击右上角模型设置检查。"
+            aiBlock.isLoading = false
+            aiBlock.errorMessage = "无效的 LLM Base URL，请点击「AI 设置」检查。"
+            inlineAIError = aiBlock.errorMessage
             return
         }
 
@@ -635,6 +667,7 @@ final class TerminalSessionController: Identifiable {
             gitStatus: gitStatus,
             blocks: blockStore.blocks
         )
+        aiBlock.redactionCount = context.redactionCount
         lastRedactionCount = context.redactionCount
 
         aiTask = Task { [weak self] in
@@ -643,31 +676,45 @@ final class TerminalSessionController: Identifiable {
             do {
                 for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
                     switch chunk {
-                    case .thinking:
-                        break
+                    case .thinking(let t):
+                        aiBlock.thinkingChars += t.count
                     case .delta(let text):
                         accumulated += text
-                        let cleaned = Self.stripCodeFencesAndThink(accumulated)
-                        if !cleaned.isEmpty {
-                            self.inputText = cleaned
-                        }
+                        aiBlock.responseText = Self.stripThinkOnly(accumulated)
                     case .completed:
                         break
                     }
                 }
-                let finalCmd = Self.stripCodeFencesAndThink(accumulated)
-                if !finalCmd.isEmpty {
-                    self.inputText = finalCmd
+                let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !finalText.isEmpty {
+                    aiBlock.responseText = finalText
                 } else {
-                    self.inlineAIError = LLMProviderError.emptyResponse.localizedDescription
+                    aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
                 }
             } catch is CancellationError {
-                // ignore
+                aiBlock.errorMessage = "已取消"
             } catch {
-                self.inlineAIError = error.localizedDescription
+                aiBlock.errorMessage = error.localizedDescription
             }
+            aiBlock.isLoading = false
             self.isGeneratingInlineAI = false
         }
+    }
+
+    func extractSuggestedCommand(from response: String) -> String? {
+        if let fenced = extractFirstCodeBlock(from: response) {
+            let trimmed = fenced.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let cleaned = Self.stripCodeFencesAndThink(response).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.components(separatedBy: .newlines).count <= 4 else {
+            return nil
+        }
+        return cleaned
+    }
+
+    func dismissAIBlock(_ id: UUID) {
+        aiBlocks.removeAll { $0.id == id }
     }
 
     /// Generates a command using live screen + scrollback context when inside SSH / JumpServer / Raw mode.
@@ -824,6 +871,16 @@ final class TerminalSessionController: Identifiable {
             guard !Task.isCancelled else { return }
             self?.gitStatus = status
         }
+    }
+
+    private static func stripThinkOnly(_ raw: String) -> String {
+        if let endThink = raw.range(of: "</think>") {
+            return String(raw[endThink.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<think>") {
+            return ""
+        }
+        return raw
     }
 
     private static func stripCodeFencesAndThink(_ raw: String) -> String {
