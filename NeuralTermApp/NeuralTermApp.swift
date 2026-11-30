@@ -1,48 +1,72 @@
+import AppKit
 import NeuralTermCore
 import SwiftUI
 
 @main
 struct NeuralTermApp: App {
-    @State private var aiSettings = AISettingsModel()
-    @State private var session: TerminalSessionController
-    @State private var showBlocksSidebar = true
+    @State private var workspace = WorkspaceStore()
     @State private var showSettingsSheet = false
 
-    init() {
-        let settings = AISettingsModel()
-        _aiSettings = State(initialValue: settings)
-        _session = State(initialValue: TerminalSessionController(settings: settings))
-    }
-
     var body: some Scene {
-        WindowGroup(session.title) {
-            MainTerminalWorkspace(
-                session: session,
-                aiSettings: aiSettings,
-                showBlocksSidebar: $showBlocksSidebar,
+        WindowGroup(workspace.activeTab.displayTitle) {
+            WorkspaceRootView(
+                workspace: workspace,
                 showSettingsSheet: $showSettingsSheet
             )
             .preferredColorScheme(.dark)
-            .frame(minWidth: 960, minHeight: 620)
+            .frame(minWidth: 820, minHeight: 540)
         }
+        .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandMenu("NeuralTerm") {
-                Button("AI 生成命令") {
-                    session.toggleCommandBar()
+            CommandGroup(replacing: .newItem) {
+                Button("新建标签页") {
+                    workspace.newTab()
                 }
-                .keyboardShortcut("k", modifiers: .command)
+                .keyboardShortcut("t", modifiers: .command)
+            }
 
-                Button(showBlocksSidebar ? "隐藏 Command Blocks" : "显示 Command Blocks") {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        showBlocksSidebar.toggle()
-                    }
+            CommandMenu("分屏与会话") {
+                Button("左右分屏") {
+                    workspace.splitActivePane(axis: .horizontal)
                 }
-                .keyboardShortcut("b", modifiers: .command)
+                .keyboardShortcut("d", modifiers: .command)
+
+                Button("上下分屏") {
+                    workspace.splitActivePane(axis: .vertical)
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+
+                Button("切换焦点窗格") {
+                    workspace.focusNextPane()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+
+                Button("关闭当前窗格/标签") {
+                    workspace.closeActivePane()
+                }
+                .keyboardShortcut("w", modifiers: .command)
 
                 Divider()
 
-                Button("重启 Shell 会话") {
-                    session.restartShell()
+                Button("切换 Block 流 / 经典直通模式") {
+                    workspace.activeSession.isClassicRawMode.toggle()
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+
+                Button("AI 生成命令 (#)") {
+                    workspace.activeSession.activateInlineAIHelper()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Button("中断当前进程 (Ctrl+C)") {
+                    workspace.activeSession.sendInterrupt()
+                }
+                .keyboardShortcut(".", modifiers: .command)
+
+                Divider()
+
+                Button("重启当前 Shell") {
+                    workspace.activeSession.restartShell()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
@@ -55,182 +79,249 @@ struct NeuralTermApp: App {
     }
 }
 
-private struct MainTerminalWorkspace: View {
-    @Bindable var session: TerminalSessionController
-    @Bindable var aiSettings: AISettingsModel
-    @Binding var showBlocksSidebar: Bool
+private struct WorkspaceRootView: View {
+    @Bindable var workspace: WorkspaceStore
     @Binding var showSettingsSheet: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            topStatusBar
-            Divider().opacity(0.25)
+        ZStack {
+            VisualEffectBackdrop(material: .underWindowBackground, blendingMode: .behindWindow)
+                .ignoresSafeArea()
 
-            HSplitView {
-                ZStack(alignment: .bottom) {
-                    TerminalCanvasRepresentable(session: session)
-                        .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            Color(red: 0.04, green: 0.055, blue: 0.08, opacity: 0.72)
+                .ignoresSafeArea()
 
-                    if session.isCommandBarOpen {
-                        AICommandBarOverlay(session: session)
-                            .padding(16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+            VStack(spacing: 0) {
+                minimalTabBar
+                Divider().opacity(0.18)
+
+                SplitNodeContainerView(
+                    node: workspace.activeTab.root,
+                    focusedPaneID: workspace.activeTab.focusedPaneID,
+                    onFocusPane: { id in
+                        workspace.activeTab.focusedPaneID = id
                     }
-                }
-
-                if showBlocksSidebar && !session.blockStore.isAlternateScreenActive {
-                    CommandBlocksSidebar(session: session)
-                        .frame(minWidth: 280, idealWidth: 330, maxWidth: 440)
-                }
+                )
             }
         }
-        .background(Color(nsColor: NSColor(red: 0.05, green: 0.07, blue: 0.09, alpha: 1)))
         .sheet(isPresented: $showSettingsSheet) {
-            AISettingsSheet(settings: aiSettings)
+            AISettingsSheet(settings: workspace.aiSettings)
         }
     }
 
-    private var topStatusBar: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(session.isRunning ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
+    private var minimalTabBar: some View {
+        HStack(spacing: 6) {
+            // Leave room for macOS traffic-light window controls
+            Spacer().frame(width: 68)
 
-            Text(abbreviateHome(session.blockStore.currentDirectory))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if session.blockStore.isAlternateScreenActive {
-                Text("TUI 全屏模式")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.purple.opacity(0.22), in: Capsule())
-                    .foregroundStyle(.purple)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(workspace.tabs) { tab in
+                        tabPill(tab)
+                    }
+                }
             }
+
+            Button {
+                workspace.newTab()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(5)
+            }
+            .buttonStyle(.plain)
+            .help("新建标签页 (⌘T)")
 
             Spacer()
 
-            Button {
-                session.toggleCommandBar()
-            } label: {
-                Label("AI 命令 (⌘K)", systemImage: "sparkles")
-                    .font(.caption.weight(.medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button {
-                showSettingsSheet = true
-            } label: {
-                Label(aiSettings.modelName, systemImage: "cpu")
-                    .font(.caption)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    showBlocksSidebar.toggle()
+            HStack(spacing: 6) {
+                Button {
+                    workspace.splitActivePane(axis: .horizontal)
+                } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(4)
                 }
-            } label: {
-                Image(systemName: "sidebar.right")
-            }
-            .buttonStyle(.borderless)
-            .help("切换 Command Blocks 侧边栏 (⌘B)")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-    }
-
-    private func abbreviateHome(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        if path.hasPrefix(home) {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
-    }
-}
-
-private struct AICommandBarOverlay: View {
-    @Bindable var session: TerminalSessionController
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(.blue)
-                TextField("用自然语言描述你想执行的 zsh 命令...", text: $session.aiPromptText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .onSubmit {
-                        session.generateCommand()
-                    }
-
-                if session.isGeneratingCommand {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button("生成") {
-                        session.generateCommand()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
+                .buttonStyle(.plain)
+                .help("左右分屏 (⌘D)")
 
                 Button {
-                    session.isCommandBarOpen = false
+                    workspace.splitActivePane(axis: .vertical)
+                } label: {
+                    Image(systemName: "rectangle.split.1x2")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+                .help("上下分屏 (⌘⇧D)")
+
+                Button {
+                    workspace.activeSession.isClassicRawMode.toggle()
+                } label: {
+                    Text(workspace.activeSession.shouldShowRawTerminal ? "经典模式" : "Block 模式")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.07), in: Capsule())
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("切换视图模式 (⌘\\)")
+
+                Button {
+                    showSettingsSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.blue)
+                        Text(workspace.aiSettings.modelName)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("AI 模型设置 (⌘,)")
+            }
+            .padding(.trailing, 10)
+        }
+        .frame(height: 36)
+    }
+
+    private func tabPill(_ tab: TerminalTab) -> some View {
+        let isSelected = (tab.id == workspace.selectedTabID)
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(tab.focusedSession.isRunning ? Color.green : Color.orange)
+                .frame(width: 6, height: 6)
+
+            Text(tab.displayTitle)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? .primary : .secondary)
+                .lineLimit(1)
+
+            if workspace.tabs.count > 1 {
+                Button {
+                    workspace.closeTab(tab.id)
                 } label: {
                     Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
             }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isSelected ? Color.white.opacity(0.11) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            workspace.selectedTabID = tab.id
+        }
+    }
+}
 
-            if let error = session.aiErrorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
+private struct SplitNodeContainerView: View {
+    let node: SplitNode
+    let focusedPaneID: UUID
+    let onFocusPane: (UUID) -> Void
 
-            if !session.generatedCommand.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(session.generatedCommand)
-                        .font(.system(size: 12, design: .monospaced))
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-                        .textSelection(.enabled)
+    var body: some View {
+        switch node {
+        case .leaf(let session):
+            TerminalPaneContainerView(
+                session: session,
+                isFocusedPane: session.id == focusedPaneID,
+                onFocused: { onFocusPane(session.id) }
+            )
+            .overlay(
+                Rectangle()
+                    .stroke(
+                        session.id == focusedPaneID ? Color.blue.opacity(0.28) : Color.clear,
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+            )
 
-                    HStack {
-                        if session.lastRedactionCount > 0 {
-                            Text("已脱敏 \(session.lastRedactionCount) 处密钥")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                        Spacer()
-                        Button("仅填入命令行") {
-                            session.insertGeneratedCommandIntoTerminal(execute: false)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("填入并执行") {
-                            session.insertGeneratedCommandIntoTerminal(execute: true)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
+        case .split(_, let axis, let first, let second):
+            if axis == .horizontal {
+                HSplitView {
+                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
+                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
+                }
+            } else {
+                VSplitView {
+                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
+                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
                 }
             }
         }
-        .padding(14)
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.blue.opacity(0.35), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+    }
+}
+
+private struct TerminalPaneContainerView: View {
+    let session: TerminalSessionController
+    let isFocusedPane: Bool
+    let onFocused: () -> Void
+
+    var body: some View {
+        ZStack {
+            // Keep PTY canvas mounted in background for startIfNeeded + instant TUI switching
+            TerminalCanvasRepresentable(
+                session: session,
+                isFocusedPane: isFocusedPane,
+                onFocused: onFocused
+            )
+            .opacity(session.shouldShowRawTerminal ? 1 : 0)
+            .allowsHitTesting(session.shouldShowRawTerminal)
+
+            if !session.shouldShowRawTerminal {
+                VStack(spacing: 0) {
+                    BlockFeedView(session: session)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onFocused()
+                        }
+
+                    Divider().opacity(0.15)
+
+                    ModernInputEditorView(
+                        session: session,
+                        isFocusedPane: isFocusedPane,
+                        onFocused: onFocused
+                    )
+                }
+            }
+        }
+    }
+}
+
+private struct VisualEffectBackdrop: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    let blendingMode: NSVisualEffectView.BlendingMode
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
     }
 }
 
@@ -261,7 +352,7 @@ private struct AISettingsSheet: View {
             .formStyle(.grouped)
 
             HStack {
-                Text("支持任何 OpenAI 兼容接口或本地 Ollama。")
+                Text("支持 OpenAI 兼容接口或本地 Ollama。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()

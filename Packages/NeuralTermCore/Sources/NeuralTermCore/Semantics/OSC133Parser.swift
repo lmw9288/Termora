@@ -18,6 +18,8 @@ public enum SemanticEvent: Equatable, Sendable {
     case alternateScreenChanged(Bool)
     /// Plain printable output text (ANSI sequences stripped) from PTY stdout/stderr.
     case outputText(String)
+    /// Raw ground + SGR ANSI bytes for styled Block rendering.
+    case ansiOutputBytes(Data)
 }
 
 /// Streaming parser that extracts OSC 133 / OSC 633;E / OSC 7 semantic boundaries,
@@ -39,6 +41,7 @@ public final class SemanticStreamScanner: @unchecked Sendable {
     private var oscBuffer: [UInt8] = []
     private var csiBuffer: [UInt8] = []
     private var textBuffer: [UInt8] = []
+    private var ansiBuffer: [UInt8] = []
     private var utf8Carry: [UInt8] = []
 
     public init() {}
@@ -51,6 +54,10 @@ public final class SemanticStreamScanner: @unchecked Sendable {
         var events: [SemanticEvent] = []
 
         func flushText() {
+            if !ansiBuffer.isEmpty {
+                events.append(.ansiOutputBytes(Data(ansiBuffer)))
+                ansiBuffer.removeAll(keepingCapacity: true)
+            }
             guard !textBuffer.isEmpty else { return }
             let combined = utf8Carry + textBuffer
             textBuffer.removeAll(keepingCapacity: true)
@@ -69,15 +76,17 @@ public final class SemanticStreamScanner: @unchecked Sendable {
                 if byte == 0x1B { // ESC
                     flushText()
                     state = .escape
-                } else if byte == 0x0D { // CR: normalize or preserve? keep \r? Let's strip standalone CR or handle cleanly
-                    // Ignore bare CR before LF; preserve printable whitespace \n, \t
+                } else if byte == 0x0D { // CR
+                    ansiBuffer.append(byte)
                     continue
                 } else if byte == 0x08 { // BS
+                    ansiBuffer.append(byte)
                     continue
                 } else if byte == 0x07 { // BEL
                     continue
                 } else if byte >= 0x20 || byte == 0x0A || byte == 0x09 {
                     textBuffer.append(byte)
+                    ansiBuffer.append(byte)
                 }
 
             case .escape:
@@ -126,6 +135,12 @@ public final class SemanticStreamScanner: @unchecked Sendable {
 
             case .csiEntry, .csiParam:
                 if byte >= 0x40 && byte <= 0x7E { // Final byte of CSI
+                    if byte == 0x6D { // 'm' SGR -> preserve for ANSI styled block rendering
+                        ansiBuffer.append(0x1B)
+                        ansiBuffer.append(0x5B)
+                        ansiBuffer.append(contentsOf: csiBuffer)
+                        ansiBuffer.append(byte)
+                    }
                     if let event = parseCSI(csiBuffer, final: byte) {
                         events.append(event)
                     }

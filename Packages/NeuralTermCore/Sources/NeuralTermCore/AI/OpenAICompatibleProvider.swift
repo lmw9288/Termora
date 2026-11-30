@@ -53,10 +53,12 @@ public struct OpenAICompatibleProvider: LLMProvider {
         Do not wrap in markdown code fences unless necessary; prefer plain raw shell command text with no prose.
         """
         let recentSummary = formatRecentBlocks(context.recentBlocks)
+        let gitLine = context.gitStatus.map { "Git: \($0.branch)\($0.isDirty ? " (dirty)" : "")" } ?? "Git: none"
         let user = """
         OS: macOS (arm64)
         Shell: zsh
         CWD: \(context.currentDirectory)
+        \(gitLine)
         Recent commands:
         \(recentSummary)
 

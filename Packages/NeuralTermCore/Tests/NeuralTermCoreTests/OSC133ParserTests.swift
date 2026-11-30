@@ -62,4 +62,17 @@ struct OSC133ParserTests {
         #expect(enter.contains(.alternateScreenChanged(true)))
         #expect(exit.contains(.alternateScreenChanged(false)))
     }
+
+    @Test("ANSILineBuffer preserves SGR colors and handles carriage-return overwrites")
+    func ansiLineBufferColorsAndOverwrites() {
+        var buf = ANSILineBuffer()
+        buf.append(Data("loading 10%\rloading 100%\n\u{1B}[32mDONE\u{1B}[0m\n".utf8))
+
+        let lines = buf.allSegments()
+        #expect(lines.count == 2)
+        #expect(lines[0].map(\.text).joined() == "loading 100%")
+        #expect(lines[1].first?.text == "DONE")
+        #expect(lines[1].first?.fg == .ansi16(2))
+        #expect(buf.plainText() == "loading 100%\nDONE")
+    }
 }

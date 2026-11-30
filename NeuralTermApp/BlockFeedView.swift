@@ -1,0 +1,435 @@
+import AppKit
+import NeuralTermCore
+import SwiftUI
+
+struct BlockFeedView: View {
+    let session: TerminalSessionController
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if session.blockStore.blocks.isEmpty {
+                        welcomeHeader
+                    } else {
+                        ForEach(session.blockStore.blocks) { block in
+                            InPlaceCommandBlockCard(
+                                block: block,
+                                diagnosis: session.diagnoses[block.id],
+                                onCopyCommand: {
+                                    copyToPasteboard(block.command)
+                                },
+                                onCopyOutput: {
+                                    copyToPasteboard(block.output)
+                                },
+                                onRerun: {
+                                    session.executeShellCommand(block.command)
+                                },
+                                onDiagnose: {
+                                    session.diagnose(block: block)
+                                },
+                                onDismissDiagnosis: {
+                                    session.dismissDiagnosis(for: block.id)
+                                },
+                                onFillSuggestedCommand: { cmd in
+                                    session.inputText = cmd
+                                }
+                            )
+                            .id(block.id)
+                        }
+                    }
+
+                    Color.clear
+                        .frame(height: 4)
+                        .id("bottom-anchor")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            .onChange(of: session.blockStore.blocks.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: session.blockStore.blocks.last?.output.count ?? 0) { _, _ in
+                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+        }
+    }
+
+    private var welcomeHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal.fill")
+                    .foregroundStyle(.blue)
+                Text("NeuralTerm")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("macOS Native · OSC 133 Blocks")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("在下方输入框运行命令，或以 `#` 开头直接用自然语言生成 zsh 命令。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                starterChip("ls -la")
+                starterChip("git status")
+                starterChip("# 查看占用 8080 端口的进程", fillOnly: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func starterChip(_ text: String, fillOnly: Bool = false) -> some View {
+        Button {
+            if fillOnly {
+                session.inputText = text
+            } else {
+                session.executeShellCommand(text)
+            }
+        } label: {
+            Text(text)
+                .font(.system(size: 11.5, design: .monospaced))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+private struct InPlaceCommandBlockCard: View {
+    let block: CommandBlock
+    let diagnosis: BlockDiagnosisState?
+    let onCopyCommand: () -> Void
+    let onCopyOutput: () -> Void
+    let onRerun: () -> Void
+    let onDiagnose: () -> Void
+    let onDismissDiagnosis: () -> Void
+    let onFillSuggestedCommand: (String) -> Void
+
+    @State private var isHovered = false
+    @State private var isExpanded = false
+
+    private let collapseThresholdLines = 24
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Header row: directory + command + status + hover actions
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(abbreviateHome(block.cwd))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                if isHovered || block.isFailed {
+                    hoverToolbar
+                }
+
+                statusPill
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("❯")
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(block.isFailed ? Color.red : Color.green)
+                Text(block.command.isEmpty ? "(command)" : block.command)
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
+
+            // Styled ANSI output
+            if !renderedLines.isEmpty {
+                let displayed = isExpanded ? renderedLines : Array(renderedLines.prefix(collapseThresholdLines))
+                Text(buildAttributedOutput(from: displayed))
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+
+                if renderedLines.count > collapseThresholdLines {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        Text(isExpanded ? "收起输出" : "展开全部 \(renderedLines.count) 行输出…")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.blue)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Inline AI diagnosis right inside the block
+            if let diagnosis {
+                InlineDiagnosisCard(
+                    diagnosis: diagnosis,
+                    onDismiss: onDismissDiagnosis,
+                    onFillCommand: onFillSuggestedCommand
+                )
+                .padding(.top, 4)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(blockBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(borderColor, lineWidth: 1)
+        )
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    private var blockBackground: Color {
+        if block.isFailed {
+            return Color.red.opacity(0.055)
+        }
+        return isHovered ? Color.white.opacity(0.045) : Color.white.opacity(0.028)
+    }
+
+    private var borderColor: Color {
+        if block.isFailed {
+            return Color.red.opacity(0.28)
+        }
+        if block.isRunning {
+            return Color.blue.opacity(0.35)
+        }
+        return isHovered ? Color.white.opacity(0.14) : Color.white.opacity(0.06)
+    }
+
+    private var hoverToolbar: some View {
+        HStack(spacing: 6) {
+            if isHovered {
+                iconButton("terminal", help: "重新执行", action: onRerun)
+                iconButton("doc.on.doc", help: "复制命令", action: onCopyCommand)
+                if !block.output.isEmpty {
+                    iconButton("doc.text", help: "复制输出", action: onCopyOutput)
+                }
+            }
+
+            Button(action: onDiagnose) {
+                HStack(spacing: 3) {
+                    Image(systemName: "sparkles")
+                    if block.isFailed {
+                        Text("AI 诊断")
+                    }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    (block.isFailed ? Color.red : Color.blue).opacity(0.18),
+                    in: Capsule()
+                )
+                .foregroundStyle(block.isFailed ? Color.red : Color.blue)
+            }
+            .buttonStyle(.plain)
+            .help("使用 AI 诊断或解释此命令")
+        }
+    }
+
+    private func iconButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(4)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    @ViewBuilder
+    private var statusPill: some View {
+        if block.isRunning {
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini)
+                Text("运行中")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.blue)
+            }
+        } else {
+            HStack(spacing: 6) {
+                if let duration = block.duration, duration >= 0.05 {
+                    Text(String(format: "%.2fs", duration))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                if let code = block.exitCode, code != 0 {
+                    Text("exit \(code)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.red.opacity(0.22), in: Capsule())
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+    }
+
+    private var renderedLines: [[ANSISegment]] {
+        if !block.styledLines.isEmpty {
+            return block.styledLines
+        }
+        if block.output.isEmpty {
+            return []
+        }
+        return block.output.components(separatedBy: .newlines).map { [ANSISegment(text: $0)] }
+    }
+
+    private func buildAttributedOutput(from lines: [[ANSISegment]]) -> AttributedString {
+        var result = AttributedString()
+        for (lineIdx, row) in lines.enumerated() {
+            if lineIdx > 0 {
+                result.append(AttributedString("\n"))
+            }
+            for seg in row where !seg.text.isEmpty {
+                var attrStr = AttributedString(seg.text)
+                let isInverse = seg.attributes.contains(.inverse)
+                let fgColor = isInverse ? seg.bg : seg.fg
+                let rgba = fgColor.resolveRGBA(isForeground: !isInverse)
+                let alpha = seg.attributes.contains(.dim) ? 0.55 : 1.0
+                attrStr.foregroundColor = Color(red: rgba.r, green: rgba.g, blue: rgba.b, opacity: alpha)
+
+                if seg.bg != .defaultBackground || isInverse {
+                    let bgColor = isInverse ? seg.fg : seg.bg
+                    let bgRGBA = bgColor.resolveRGBA(isForeground: isInverse)
+                    attrStr.backgroundColor = Color(red: bgRGBA.r, green: bgRGBA.g, blue: bgRGBA.b)
+                }
+                if seg.attributes.contains(.bold) {
+                    attrStr.inlinePresentationIntent = .stronglyEmphasized
+                }
+                if seg.attributes.contains(.italic) {
+                    attrStr.inlinePresentationIntent = .emphasized
+                }
+                if seg.attributes.contains(.underline) {
+                    attrStr.underlineStyle = .single
+                }
+                result.append(attrStr)
+            }
+        }
+        return result
+    }
+
+    private func abbreviateHome(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        if path.hasPrefix(home) {
+            let suffix = path.dropFirst(home.count)
+            return suffix.isEmpty ? "~" : "~" + suffix
+        }
+        return path
+    }
+}
+
+private struct InlineDiagnosisCard: View {
+    let diagnosis: BlockDiagnosisState
+    let onDismiss: () -> Void
+    let onFillCommand: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                Text("AI 诊断")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+                if diagnosis.redactionCount > 0 {
+                    Text("已脱敏 \(diagnosis.redactionCount) 处密钥")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                if diagnosis.isLoading {
+                    ProgressView().controlSize(.mini)
+                }
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let error = diagnosis.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else {
+                Text(diagnosis.text.isEmpty ? "正在结合目录、Git 状态与错误输出分析…" : diagnosis.text)
+                    .font(.system(size: 12))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let suggested = extractCodeBlock(diagnosis.text), !suggested.isEmpty {
+                Button {
+                    onFillCommand(suggested)
+                } label: {
+                    Label("填入修复命令到输入框", systemImage: "arrow.turn.down.left")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.blue.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+    private func extractCodeBlock(_ markdown: String) -> String? {
+        let lines = markdown.components(separatedBy: .newlines)
+        var capturing = false
+        var collected: [String] = []
+        for line in lines {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                if capturing {
+                    return collected.joined(separator: "\n")
+                } else {
+                    capturing = true
+                    continue
+                }
+            }
+            if capturing {
+                collected.append(line)
+            }
+        }
+        return nil
+    }
+}

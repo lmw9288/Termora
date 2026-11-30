@@ -1,6 +1,6 @@
 import Foundation
 
-public enum TerminalColor: Equatable, Hashable, Sendable {
+public enum TerminalColor: Equatable, Hashable, Codable, Sendable {
     case defaultForeground
     case defaultBackground
     case ansi16(UInt8)
@@ -80,7 +80,7 @@ public enum TerminalColor: Equatable, Hashable, Sendable {
     }
 }
 
-public struct CellAttributes: OptionSet, Hashable, Sendable {
+public struct CellAttributes: OptionSet, Hashable, Codable, Sendable {
     public let rawValue: UInt16
     public init(rawValue: UInt16) { self.rawValue = rawValue }
 

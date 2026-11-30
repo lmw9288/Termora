@@ -7,20 +7,24 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		057E5E22E1E9739FBF9F6CD4 /* ModernInputEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */; };
+		17FC8B260BA0806E83BECEE3 /* WorkspaceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */; };
 		1E2FA9E6274AFA287EB57F16 /* NeuralTermApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0893AA659946870E150938 /* NeuralTermApp.swift */; };
 		23551E23F3AFEAFFC285BCB2 /* NeuralTermCore in Frameworks */ = {isa = PBXBuildFile; productRef = 499B11429BFE74984211D5A3 /* NeuralTermCore */; };
+		2AA3C2C6740252667F642795 /* BlockFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C4AA817465AECBFB83035F /* BlockFeedView.swift */; };
 		69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */; };
 		786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */; };
-		F2FE2B9ECFC7B08733C582D6 /* CommandBlocksSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B47C9C3B6D4186FEFDA4BD14 /* CommandBlocksSidebar.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0D0893AA659946870E150938 /* NeuralTermApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeuralTermApp.swift; sourceTree = "<group>"; };
 		656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCanvasView.swift; sourceTree = "<group>"; };
 		7931E78054C373523AEFDF30 /* NeuralTermCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NeuralTermCore; path = Packages/NeuralTermCore; sourceTree = SOURCE_ROOT; };
+		80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernInputEditorView.swift; sourceTree = "<group>"; };
 		8CB86862113120E9106364EE /* NeuralTerm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NeuralTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B47C9C3B6D4186FEFDA4BD14 /* CommandBlocksSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandBlocksSidebar.swift; sourceTree = "<group>"; };
+		94C4AA817465AECBFB83035F /* BlockFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockFeedView.swift; sourceTree = "<group>"; };
 		CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionController.swift; sourceTree = "<group>"; };
+		D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceManager.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,10 +51,12 @@
 		7CFB0ADED7148FD254433A86 /* NeuralTermApp */ = {
 			isa = PBXGroup;
 			children = (
-				B47C9C3B6D4186FEFDA4BD14 /* CommandBlocksSidebar.swift */,
+				94C4AA817465AECBFB83035F /* BlockFeedView.swift */,
+				80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */,
 				0D0893AA659946870E150938 /* NeuralTermApp.swift */,
 				656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */,
 				CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */,
+				D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */,
 			);
 			path = NeuralTermApp;
 			sourceTree = "<group>";
@@ -134,10 +140,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				F2FE2B9ECFC7B08733C582D6 /* CommandBlocksSidebar.swift in Sources */,
+				2AA3C2C6740252667F642795 /* BlockFeedView.swift in Sources */,
+				057E5E22E1E9739FBF9F6CD4 /* ModernInputEditorView.swift in Sources */,
 				1E2FA9E6274AFA287EB57F16 /* NeuralTermApp.swift in Sources */,
 				786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */,
 				69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */,
+				17FC8B260BA0806E83BECEE3 /* WorkspaceManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
