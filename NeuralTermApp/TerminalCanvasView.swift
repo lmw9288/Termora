@@ -70,6 +70,8 @@ final class TerminalCanvasNSView: NSView {
     // Mouse selection state
     private var selectionAnchor: GridPosition?
     private var selectionEnd: GridPosition?
+    private var pointerTrackingArea: NSTrackingArea?
+    private var contextMenuURL: URL?
 
     // Metal GPU renderer (with transparent fallback to CGContext if unavailable)
     private var metalView: PassthroughMTKView?
@@ -193,6 +195,45 @@ final class TerminalCanvasNSView: NSView {
             pixelHeight: Int(max(0, newSize.height))
         )
         triggerRedraw()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTrackingArea {
+            removeTrackingArea(pointerTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHoverCursor(windowPoint: event.locationInWindow, flags: event.modifierFlags)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        if let win = window {
+            updateHoverCursor(windowPoint: win.mouseLocationOutsideOfEventStream, flags: event.modifierFlags)
+        }
+    }
+
+    private func updateHoverCursor(windowPoint: NSPoint, flags: NSEvent.ModifierFlags) {
+        let local = convert(windowPoint, from: nil)
+        guard bounds.contains(local) else { return }
+        if flags.contains(.command) {
+            let pos = gridPosition(for: local)
+            if urlAt(pos) != nil {
+                NSCursor.pointingHand.set()
+                return
+            }
+        }
+        NSCursor.iBeam.set()
     }
 
     private func triggerRedraw() {
@@ -599,13 +640,45 @@ final class TerminalCanvasNSView: NSView {
         session.clearTerminal()
     }
 
+    @objc override func selectAll(_ sender: Any?) {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        guard snap.rows > 0 && snap.cols > 0 else { return }
+        selectionAnchor = GridPosition(row: 0, col: 0)
+        selectionEnd = GridPosition(row: snap.rows - 1, col: snap.cols - 1)
+        triggerRedraw()
+    }
+
+    @objc private func openContextURL(_ sender: Any?) {
+        if let url = contextMenuURL {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func copyContextURL(_ sender: Any?) {
+        if let url = contextMenuURL {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
+        let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
+        contextMenuURL = urlAt(pos)
+
+        if let url = contextMenuURL {
+            let host = url.host ?? url.absoluteString
+            menu.addItem(NSMenuItem(title: "在浏览器打开 \(host)", action: #selector(openContextURL(_:)), keyEquivalent: ""))
+            menu.addItem(NSMenuItem(title: "复制链接地址", action: #selector(copyContextURL(_:)), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
+
         if let selected = selectedString(), !selected.isEmpty {
             menu.addItem(NSMenuItem(title: "复制", action: #selector(copy(_:)), keyEquivalent: ""))
             menu.addItem(NSMenuItem(title: "选中内容问 AI", action: #selector(askAIWithSelection(_:)), keyEquivalent: ""))
             menu.addItem(.separator())
         }
+        menu.addItem(NSMenuItem(title: "全选可见屏幕", action: #selector(selectAll(_:)), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "粘贴", action: #selector(paste(_:)), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "清屏", action: #selector(clearScreenAction(_:)), keyEquivalent: ""))
         return menu
@@ -654,6 +727,10 @@ final class TerminalCanvasNSView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            if chars == "a" {
+                selectAll(nil)
+                return true
+            }
             if chars == "c", selectedString() != nil {
                 copy(nil)
                 return true

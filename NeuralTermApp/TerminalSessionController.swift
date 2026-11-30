@@ -100,6 +100,9 @@ public final class AISettingsModel {
     }
     public var isLoadingModels: Bool = false
     public var modelFetchError: String?
+    public var isTestingConnection: Bool = false
+    public var connectionTestMessage: String?
+    public var connectionTestSucceeded: Bool?
 
     private let keychain = KeychainStore()
 
@@ -184,6 +187,26 @@ public final class AISettingsModel {
             modelFetchError = error.localizedDescription
         }
         isLoadingModels = false
+    }
+
+    public func testConnection() async {
+        guard let provider = makeProvider() else {
+            connectionTestSucceeded = false
+            connectionTestMessage = "无效的 Base URL，请检查地址格式。"
+            return
+        }
+        isTestingConnection = true
+        connectionTestMessage = nil
+        connectionTestSucceeded = nil
+        do {
+            let latencyMs = try await provider.testConnection()
+            connectionTestSucceeded = true
+            connectionTestMessage = "连接正常（首字响应 \(latencyMs) ms · \(modelName)）"
+        } catch {
+            connectionTestSucceeded = false
+            connectionTestMessage = error.localizedDescription
+        }
+        isTestingConnection = false
     }
 
     public func makeProvider() -> OpenAICompatibleProvider? {

@@ -948,6 +948,29 @@ private struct AISettingsSheet: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(settings.isLoadingModels)
+
+                        Button {
+                            Task { await settings.testConnection() }
+                        } label: {
+                            if settings.isTestingConnection {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("测试连接", systemImage: "bolt.horizontal.fill")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(settings.isTestingConnection)
+                    }
+
+                    if let testMsg = settings.connectionTestMessage {
+                        Label(
+                            testMsg,
+                            systemImage: settings.connectionTestSucceeded == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(settings.connectionTestSucceeded == true ? Color.green : Color.red)
+                        .lineLimit(3)
                     }
 
                     if !settings.discoveredModels.isEmpty {

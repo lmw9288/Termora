@@ -111,6 +111,24 @@ public struct OpenAICompatibleProvider: LLMProvider {
         streamAgentStep(goal: prompt, observations: [], context: context)
     }
 
+    /// Runs a minimal live completion request to verify endpoint, API key, model name, and parameter compatibility.
+    public func testConnection() async throws -> Int {
+        let start = Date()
+        let stream = streamChat(
+            system: "Reply briefly with OK.",
+            user: "ping"
+        )
+        for try await chunk in stream {
+            switch chunk {
+            case .delta, .completed:
+                return max(1, Int(Date().timeIntervalSince(start) * 1000))
+            case .thinking:
+                break
+            }
+        }
+        return max(1, Int(Date().timeIntervalSince(start) * 1000))
+    }
+
     public func streamAgentStep(
         goal: String,
         observations: [AgentObservation],
@@ -290,6 +308,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
         }
 
         var emittedAnyContent = false
+        var thinkingFallback = ""
         var nonSSEBuffer = ""
         var sawSSE = false
 
@@ -310,6 +329,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
                     throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
                 }
                 if let thinking = extracted.thinking, !thinking.isEmpty {
+                    thinkingFallback += thinking
                     continuation.yield(.thinking(thinking))
                 }
                 if let content = extracted.content, !content.isEmpty {
@@ -336,6 +356,11 @@ public struct OpenAICompatibleProvider: LLMProvider {
                 emittedAnyContent = true
                 continuation.yield(.delta(thinking))
             }
+        }
+
+        if !emittedAnyContent && !thinkingFallback.isEmpty {
+            emittedAnyContent = true
+            continuation.yield(.delta(thinkingFallback))
         }
 
         guard emittedAnyContent else {
