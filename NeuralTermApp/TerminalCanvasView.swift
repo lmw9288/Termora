@@ -76,6 +76,7 @@ final class TerminalCanvasNSView: NSView {
     // Metal GPU renderer (with transparent fallback to CGContext if unavailable)
     private var metalView: PassthroughMTKView?
     private var metalRenderer: MetalTerminalRenderer?
+    private var lastSyncedGrid: (cols: Int, rows: Int) = (0, 0)
 
     init(session: TerminalSessionController, onFocused: @escaping () -> Void) {
         self.session = session
@@ -179,22 +180,38 @@ final class TerminalCanvasNSView: NSView {
     }
 
     func ensureSessionStarted() {
-        guard window != nil else { return }
+        guard window != nil, bounds.width >= 40, bounds.height >= 40 else { return }
         let grid = computeGridSize()
+        lastSyncedGrid = grid
         session.startIfNeeded(cols: grid.cols, rows: grid.rows)
+    }
+
+    override func layout() {
+        super.layout()
+        metalView?.frame = bounds
+        scheduleGridSyncIfNeeded(size: bounds.size)
+        triggerRedraw()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         metalView?.frame = NSRect(origin: .zero, size: newSize)
-        let grid = computeGridSize()
-        session.resize(
-            cols: grid.cols,
-            rows: grid.rows,
-            pixelWidth: Int(max(0, newSize.width)),
-            pixelHeight: Int(max(0, newSize.height))
-        )
+        scheduleGridSyncIfNeeded(size: newSize)
         triggerRedraw()
+    }
+
+    private func scheduleGridSyncIfNeeded(size: NSSize) {
+        guard window != nil, size.width >= 40, size.height >= 40 else { return }
+        let grid = computeGridSize()
+        guard grid != lastSyncedGrid else { return }
+        lastSyncedGrid = grid
+        let w = Int(max(0, size.width))
+        let h = Int(max(0, size.height))
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.ensureSessionStarted()
+            self.session.resize(cols: grid.cols, rows: grid.rows, pixelWidth: w, pixelHeight: h)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -526,7 +543,7 @@ final class TerminalCanvasNSView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
-        if snap.mouseReportingEnabled && snap.sgrMouseMode {
+        if snap.mouseReportingEnabled && snap.sgrMouseMode && !event.modifierFlags.contains(.option) {
             let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
             if event.scrollingDeltaY > 0.5 {
                 session.sendInput("\u{1B}[<64;\(pos.col + 1);\(pos.row + 1)M")
@@ -712,6 +729,13 @@ final class TerminalCanvasNSView: NSView {
             if chars == "\\" { session.sendInput("\u{1C}"); return }
             if chars == "]" { session.sendInput("\u{1D}"); return }
             if chars == " " { session.sendInput("\u{00}"); return }
+        }
+
+        if flags.contains(.shift), (event.keyCode == 116 || event.keyCode == 121) { // Shift+PageUp / PageDown
+            let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+            let step = max(1, snap.rows / 2)
+            session.scrollBy(lines: event.keyCode == 116 ? step : -step)
+            return
         }
 
         if let special = encodeSpecialKey(event) {

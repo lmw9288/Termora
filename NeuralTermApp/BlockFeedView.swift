@@ -68,9 +68,10 @@ struct BlockFeedView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
                     if timelineItems.isEmpty && !filterFailedOnly {
                         welcomeHeader
                     } else {
@@ -216,10 +217,11 @@ struct BlockFeedView: View {
                         .frame(height: 4)
                         .id("bottom-anchor")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-            }
-            .onChange(of: timelineItems.count) { _, _ in
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(width: max(200, geo.size.width), alignment: .leading)
+                }
+                .onChange(of: timelineItems.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) {
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
@@ -233,6 +235,7 @@ struct BlockFeedView: View {
             .onChange(of: session.aiBlocks.last?.updatedAt) { _, _ in
                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
             }
+        }
         }
     }
 

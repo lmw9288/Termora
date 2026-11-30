@@ -440,7 +440,10 @@ final class TerminalSessionController: Identifiable {
                 rows: UInt16(clamping: rows),
                 onOutput: { [weak self] data in
                     guard let self else { return }
+                    let prevScrollback = self.emulator.currentScrollbackCount
                     self.emulator.feed(data)
+                    let nextScrollback = self.emulator.currentScrollbackCount
+                    let addedScrollback = max(0, nextScrollback - prevScrollback)
                     let events = self.scanner.process(data)
                     let termiosState = self.pty.queryTermiosState()
                     let screenTail = self.emulator.recentPlainText(maxLines: 8)
@@ -473,7 +476,9 @@ final class TerminalSessionController: Identifiable {
                             }
                         }
                         self.updatePassthroughAndBastionState(termios: termiosState, screenTail: screenTail)
-                        self.scrollOffset = 0
+                        if self.scrollOffset > 0 {
+                            self.scrollOffset = min(nextScrollback, self.scrollOffset + addedScrollback)
+                        }
                         self.renderRevision &+= 1
                     }
                 },
