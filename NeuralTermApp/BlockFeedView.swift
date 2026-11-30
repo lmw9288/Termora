@@ -366,6 +366,22 @@ private struct InPlaceCommandBlockCard: View {
                 }
             }
 
+            if block.isFailed {
+                Button(action: onRerun) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("重试")
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .help("重新执行此失败命令")
+            }
+
             Button(action: onDiagnose) {
                 HStack(spacing: 3) {
                     Image(systemName: "sparkles")
@@ -402,11 +418,14 @@ private struct InPlaceCommandBlockCard: View {
     @ViewBuilder
     private var statusPill: some View {
         if block.isRunning {
-            HStack(spacing: 4) {
-                ProgressView().controlSize(.mini)
-                Text("运行中")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.blue)
+            TimelineView(.periodic(from: block.startedAt, by: 0.2)) { ctx in
+                let elapsed = max(0, ctx.date.timeIntervalSince(block.startedAt))
+                HStack(spacing: 4) {
+                    ProgressView().controlSize(.mini)
+                    Text(elapsed >= 0.2 ? String(format: "运行中 %.1fs", elapsed) : "运行中")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.blue)
+                }
             }
         } else {
             HStack(spacing: 6) {
