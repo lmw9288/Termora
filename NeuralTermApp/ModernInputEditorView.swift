@@ -32,10 +32,32 @@ struct ModernInputEditorView: View {
                 reverseHistorySearchOverlay(theme: theme)
             }
 
-            // Tab completion suggestions pill bar
-            if !session.completionSuggestions.isEmpty {
+            // Live autocomplete pills + Fish-style ghost accept hint
+            if !session.completionSuggestions.isEmpty || (session.ghostCompletionSuffix?.isEmpty == false) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
+                        if let ghost = session.ghostCompletionSuffix, !ghost.isEmpty {
+                            Button {
+                                _ = session.acceptGhostCompletion()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("→ 采纳")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.blue)
+                                    Text(session.inputText + ghost)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.blue.opacity(0.32), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help("按 → 键或点击直接采纳整条历史命令")
+                        }
+
                         ForEach(session.completionSuggestions, id: \.self) { item in
                             Button {
                                 session.applyCompletion(item)
@@ -44,7 +66,10 @@ struct ModernInputEditorView: View {
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                                    .background(
+                                        (theme.isDark ? Color.white : Color.black).opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 5)
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
@@ -164,6 +189,7 @@ struct ModernInputEditorView: View {
 
                 CommandEditorRepresentable(
                     text: $session.inputText,
+                    ghostSuffix: session.ghostCompletionSuffix,
                     theme: session.settings.activeTheme,
                     fontSize: session.settings.fontSize,
                     isFocusedPane: isFocusedPane && !session.shouldShowRawTerminal && !session.isSearchBarOpen && !showHistorySearch,
@@ -179,6 +205,16 @@ struct ModernInputEditorView: View {
                     },
                     onTabComplete: {
                         session.triggerTabCompletion()
+                    },
+                    onAcceptGhost: {
+                        session.acceptGhostCompletion()
+                    },
+                    onDismissCompletions: {
+                        if session.ghostCompletionSuffix != nil || !session.completionSuggestions.isEmpty {
+                            session.dismissCompletions()
+                            return true
+                        }
+                        return false
                     },
                     onCtrlC: {
                         if session.inputText.isEmpty || session.isCommandCurrentlyExecuting {
@@ -368,6 +404,7 @@ struct ModernInputEditorView: View {
 
 private struct CommandEditorRepresentable: NSViewRepresentable {
     @Binding var text: String
+    let ghostSuffix: String?
     let theme: TerminalTheme
     let fontSize: Double
     let isFocusedPane: Bool
@@ -376,6 +413,8 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
     let onHistoryUp: () -> Void
     let onHistoryDown: () -> Void
     let onTabComplete: () -> Void
+    let onAcceptGhost: () -> Bool
+    let onDismissCompletions: () -> Bool
     let onCtrlC: () -> Void
     let onCtrlR: () -> Void
     let onPassthroughKey: (String) -> Bool
@@ -429,6 +468,11 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
             textView.string = text
             textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
         }
+        if textView.ghostSuffix != ghostSuffix || textView.ghostColor != textView.textColor?.withAlphaComponent(0.36) {
+            textView.ghostSuffix = ghostSuffix
+            textView.ghostColor = (textView.textColor ?? .labelColor).withAlphaComponent(0.36)
+            textView.needsDisplay = true
+        }
         if isFocusedPane && textView.window?.firstResponder !== textView {
             DispatchQueue.main.async {
                 if textView.window?.firstResponder !== textView {
@@ -458,6 +502,34 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
 
 private final class CommandEditorNSTextView: NSTextView {
     weak var coordinator: CommandEditorRepresentable.Coordinator?
+    var ghostSuffix: String?
+    var ghostColor: NSColor = NSColor.secondaryLabelColor.withAlphaComponent(0.45)
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let ghost = ghostSuffix,
+              !ghost.isEmpty,
+              !hasMarkedText(),
+              !string.isEmpty,
+              !string.contains("\n"),
+              let font,
+              let layoutManager,
+              let textContainer else {
+            return
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphRange = layoutManager.glyphRange(for: textContainer)
+        let used = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        let inset = textContainerInset
+        let pad = textContainer.lineFragmentPadding
+        let x = inset.width + pad + used.width
+        let y = inset.height
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: ghostColor
+        ]
+        (ghost as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
+    }
 
     override var intrinsicContentSize: NSSize {
         guard let layoutManager, let textContainer else {
@@ -510,6 +582,20 @@ private final class CommandEditorNSTextView: NSTextView {
         if event.keyCode == 48 && flags.isEmpty { // Tab
             coordinator?.parent.onTabComplete()
             return
+        }
+
+        if event.keyCode == 124 && flags.isEmpty { // Right arrow at end accepts ghost suggestion
+            let sel = selectedRange()
+            if sel.length == 0 && sel.location == string.utf16.count,
+               coordinator?.parent.onAcceptGhost() == true {
+                return
+            }
+        }
+
+        if event.keyCode == 53 && flags.isEmpty { // Escape dismisses completion UI
+            if coordinator?.parent.onDismissCompletions() == true {
+                return
+            }
         }
 
         if event.keyCode == 126 && flags.isEmpty { // Up arrow

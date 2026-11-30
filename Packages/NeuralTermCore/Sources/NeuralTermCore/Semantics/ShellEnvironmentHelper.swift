@@ -28,6 +28,120 @@ public enum ShellEnvironmentHelper {
         }.value
     }
 
+    public static func inspectGitBranches(in directory: String) async -> [String] {
+        await Task.detached(priority: .utility) {
+            guard FileManager.default.fileExists(atPath: directory) else { return [] }
+            guard let out = runGit(["for-each-ref", "--format=%(refname:short)", "refs/heads"], cwd: directory) else {
+                return []
+            }
+            return out.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }.value
+    }
+
+    public static func loadPathCommandsAsync() async -> [String] {
+        await Task.detached(priority: .utility) {
+            let builtins = ["alias", "bg", "cd", "clear", "echo", "env", "exec", "exit", "export", "fg", "history", "jobs", "kill", "pwd", "set", "source", "type", "ulimit", "umask", "unalias", "unset", "which"]
+            var seen = Set<String>(builtins)
+            let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            let fm = FileManager.default
+            for dir in pathEnv.split(separator: ":").map(String.init) where !dir.isEmpty {
+                guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                for item in items where !item.hasPrefix(".") {
+                    seen.insert(item)
+                }
+                if seen.count >= 4000 { break }
+            }
+            return seen.sorted()
+        }.value
+    }
+
+    /// Computes Fish-style inline ghost suffix (from history) and candidate completion tokens while typing.
+    public static func liveSuggestions(
+        for input: String,
+        cwd: String,
+        history: [String],
+        pathCommands: [String],
+        sshHosts: [String],
+        gitBranches: [String]
+    ) -> (ghostSuffix: String?, candidates: [String]) {
+        let trimmedLead = input.trimmingCharacters(in: .whitespaces)
+        guard !trimmedLead.isEmpty,
+              !trimmedLead.hasPrefix("#"),
+              !input.contains("\n") else {
+            return (nil, [])
+        }
+
+        // 1. Fish-style inline ghost suffix from most recent matching history entry
+        var ghostSuffix: String?
+        if input.count >= 2 {
+            for past in history.reversed() where past.count > input.count && past.hasPrefix(input) {
+                ghostSuffix = String(past.dropFirst(input.count))
+                break
+            }
+        }
+
+        // 2. Token-level candidates
+        let endsWithSpace = input.last == " "
+        let tokens = input.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+
+        // First token (command name completion)
+        if tokens.count == 1 && !endsWithSpace {
+            let cmdPrefix = tokens[0]
+            guard cmdPrefix.count >= 2 else { return (ghostSuffix, []) }
+            if cmdPrefix.contains("/") || cmdPrefix.hasPrefix(".") || cmdPrefix.hasPrefix("~") {
+                return (ghostSuffix, completePath(prefix: input, cwd: cwd))
+            }
+            let lower = cmdPrefix.lowercased()
+            let cmdHits = pathCommands.filter { $0.lowercased().hasPrefix(lower) && $0 != cmdPrefix }
+            return (ghostSuffix, Array(cmdHits.prefix(10)))
+        }
+
+        // Argument token completion
+        let currentArg = endsWithSpace ? "" : (tokens.last ?? "")
+        var candidates: [String] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ item: String) {
+            guard !item.isEmpty, seen.insert(item).inserted else { return }
+            candidates.append(item)
+        }
+
+        if let firstCmd = tokens.first?.lowercased() {
+            if firstCmd == "ssh" || firstCmd == "scp" || firstCmd == "sftp" {
+                for host in sshHosts where currentArg.isEmpty || host.lowercased().hasPrefix(currentArg.lowercased()) {
+                    appendUnique(host)
+                }
+            } else if firstCmd == "git", tokens.count >= 2 {
+                let sub = tokens[1].lowercased()
+                if ["checkout", "switch", "merge", "rebase", "branch", "diff", "cherry-pick"].contains(sub),
+                   (tokens.count == 2 && endsWithSpace) || tokens.count >= 3 {
+                    for br in gitBranches where currentArg.isEmpty || br.lowercased().hasPrefix(currentArg.lowercased()) {
+                        appendUnique(br)
+                    }
+                } else if tokens.count == 2 && !endsWithSpace {
+                    let gitSubcommands = ["add", "branch", "checkout", "cherry-pick", "clone", "commit", "diff", "fetch", "init", "log", "merge", "pull", "push", "rebase", "reset", "restore", "show", "stash", "status", "switch", "tag"]
+                    for subCmd in gitSubcommands where subCmd.hasPrefix(currentArg.lowercased()) {
+                        appendUnique(subCmd)
+                    }
+                }
+            }
+        }
+
+        if !currentArg.isEmpty || endsWithSpace {
+            // Skip path listing on trailing empty space unless user typed `/` or `./` or `cd `
+            let shouldSuggestPaths = !currentArg.isEmpty || (tokens.first?.lowercased() == "cd")
+            if shouldSuggestPaths {
+                for pathMatch in completePath(prefix: input, cwd: cwd) {
+                    appendUnique(pathMatch)
+                }
+            }
+        }
+
+        return (ghostSuffix, Array(candidates.prefix(12)))
+    }
+
     public static func loadZshHistory(limit: Int = 200) -> [String] {
         let histPath = (NSHomeDirectory() as NSString).appendingPathComponent(".zsh_history")
         guard let data = FileManager.default.contents(atPath: histPath) else { return [] }

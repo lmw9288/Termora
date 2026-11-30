@@ -281,11 +281,18 @@ final class TerminalSessionController: Identifiable {
     var detectedBastionPrompt: BastionPromptKind?
 
     // Modern Bottom Input Editor State
-    var inputText: String = ""
+    var inputText: String = "" {
+        didSet {
+            if inputText != oldValue {
+                updateLiveCompletions()
+            }
+        }
+    }
     var commandHistory: [String] = []
     var historyCursor: Int?
     var draftBeforeHistory: String = ""
     var completionSuggestions: [String] = []
+    var ghostCompletionSuffix: String?
 
     // Inline # AI generation state (Block Mode)
     var isGeneratingInlineAI: Bool = false
@@ -325,6 +332,9 @@ final class TerminalSessionController: Identifiable {
     private var gitRefreshTask: Task<Void, Never>?
     private var hasStarted = false
     private var pendingAutoConnectBastion = false
+    private var cachedPathCommands: [String] = []
+    private var cachedSSHHosts: [String] = []
+    private var cachedGitBranches: [String] = []
 
     // Multi-pane broadcast handlers (wired by WorkspaceStore when broadcast is enabled on a tab)
     var onBroadcastInput: ((String) -> Void)?
@@ -373,6 +383,16 @@ final class TerminalSessionController: Identifiable {
         hasStarted = true
         launchShell(cols: cols, rows: rows)
         refreshGitStatus()
+        loadCompletionCaches()
+    }
+
+    private func loadCompletionCaches() {
+        cachedSSHHosts = SSHConfigParser.loadDefaultConfig().map(\.alias)
+        Task { @MainActor [weak self] in
+            let cmds = await ShellEnvironmentHelper.loadPathCommandsAsync()
+            self?.cachedPathCommands = cmds
+            self?.updateLiveCompletions()
+        }
     }
 
     func restartShell(cols: Int = 100, rows: Int = 32) {
@@ -720,24 +740,90 @@ final class TerminalSessionController: Identifiable {
         }
     }
 
-    func triggerTabCompletion() {
-        let matches = ShellEnvironmentHelper.completePath(prefix: inputText, cwd: blockStore.currentDirectory)
-        completionSuggestions = matches
-        if matches.count == 1, let only = matches.first {
-            applyCompletion(only)
-            completionSuggestions.removeAll()
+    func updateLiveCompletions() {
+        guard !shouldShowRawTerminal,
+              !isInputAIMode,
+              historyCursor == nil,
+              !inputText.trimmingCharacters(in: .whitespaces).isEmpty else {
+            ghostCompletionSuffix = nil
+            completionSuggestions = []
+            return
         }
+        let result = ShellEnvironmentHelper.liveSuggestions(
+            for: inputText,
+            cwd: blockStore.currentDirectory,
+            history: commandHistory,
+            pathCommands: cachedPathCommands,
+            sshHosts: cachedSSHHosts,
+            gitBranches: cachedGitBranches
+        )
+        ghostCompletionSuffix = result.ghostSuffix
+        completionSuggestions = result.candidates
     }
 
-    func applyCompletion(_ completedToken: String) {
-        var parts = inputText.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
-        if parts.isEmpty {
-            inputText = completedToken
-        } else {
-            parts[parts.count - 1] = completedToken
-            inputText = parts.joined(separator: " ")
+    @discardableResult
+    func acceptGhostCompletion() -> Bool {
+        guard let ghost = ghostCompletionSuffix, !ghost.isEmpty else { return false }
+        inputText += ghost
+        dismissCompletions()
+        return true
+    }
+
+    func dismissCompletions() {
+        ghostCompletionSuffix = nil
+        completionSuggestions = []
+    }
+
+    func triggerTabCompletion() {
+        updateLiveCompletions()
+        let matches = completionSuggestions
+        if matches.count == 1, let only = matches.first {
+            applyCompletion(only)
+            return
         }
-        completionSuggestions.removeAll()
+        if matches.count > 1 {
+            let currentToken = inputText.last == " "
+                ? ""
+                : (inputText.split(separator: " ", omittingEmptySubsequences: false).last.map(String.init) ?? "")
+            let common = Self.longestCommonPrefix(matches)
+            if common.count > currentToken.count {
+                applyCompletion(common, appendSpaceIfCommand: false)
+                updateLiveCompletions()
+            }
+            return
+        }
+        _ = acceptGhostCompletion()
+    }
+
+    private static func longestCommonPrefix(_ strings: [String]) -> String {
+        guard var prefix = strings.first else { return "" }
+        for s in strings.dropFirst() {
+            while !s.hasPrefix(prefix) {
+                if prefix.isEmpty { return "" }
+                prefix.removeLast()
+            }
+        }
+        return prefix
+    }
+
+    func applyCompletion(_ completedToken: String, appendSpaceIfCommand: Bool = true) {
+        if inputText.last == " " {
+            inputText += completedToken
+        } else {
+            var parts = inputText.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            if parts.isEmpty {
+                inputText = completedToken
+            } else {
+                parts[parts.count - 1] = completedToken
+                inputText = parts.joined(separator: " ")
+            }
+        }
+        if appendSpaceIfCommand && !completedToken.hasSuffix("/") && !inputText.hasSuffix(" ") {
+            if inputText.split(separator: " ", omittingEmptySubsequences: true).count == 1 {
+                inputText += " "
+            }
+        }
+        dismissCompletions()
     }
 
     func activateAIHelper() {
@@ -1196,9 +1282,12 @@ final class TerminalSessionController: Identifiable {
         let cwd = blockStore.currentDirectory
         gitRefreshTask?.cancel()
         gitRefreshTask = Task { [weak self] in
-            let status = await ShellEnvironmentHelper.inspectGitStatus(in: cwd)
+            async let status = ShellEnvironmentHelper.inspectGitStatus(in: cwd)
+            async let branches = ShellEnvironmentHelper.inspectGitBranches(in: cwd)
+            let (resolvedStatus, resolvedBranches) = await (status, branches)
             guard !Task.isCancelled else { return }
-            self?.gitStatus = status
+            self?.gitStatus = resolvedStatus
+            self?.cachedGitBranches = resolvedBranches
         }
     }
 

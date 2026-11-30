@@ -84,4 +84,44 @@ struct RedactorTests {
         let r2 = OpenAICompatibleProvider.extractChunks(from: Data(nonSSE.utf8))
         #expect(r2.content == "lsof -i :8080")
     }
+
+    @Test("ShellEnvironmentHelper computes inline ghost history and command/git/ssh completions while typing")
+    func computesLiveTypingCompletions() {
+        let history = ["git status -sb", "docker compose up -d", "ssh prod-bastion"]
+        let cmds = ["docker", "docker-compose", "git", "git-lfs", "kubectl"]
+        let sshHosts = ["prod-bastion", "staging-db"]
+        let branches = ["main", "feature/metal"]
+
+        let cmdRes = ShellEnvironmentHelper.liveSuggestions(
+            for: "doc",
+            cwd: "/tmp",
+            history: history,
+            pathCommands: cmds,
+            sshHosts: sshHosts,
+            gitBranches: branches
+        )
+        #expect(cmdRes.ghostSuffix == "ker compose up -d")
+        #expect(cmdRes.candidates == ["docker", "docker-compose"])
+
+        let gitRes = ShellEnvironmentHelper.liveSuggestions(
+            for: "git checkout fe",
+            cwd: "/tmp",
+            history: history,
+            pathCommands: cmds,
+            sshHosts: sshHosts,
+            gitBranches: branches
+        )
+        #expect(gitRes.candidates.contains("feature/metal"))
+
+        let sshRes = ShellEnvironmentHelper.liveSuggestions(
+            for: "ssh pr",
+            cwd: "/tmp",
+            history: history,
+            pathCommands: cmds,
+            sshHosts: sshHosts,
+            gitBranches: branches
+        )
+        #expect(sshRes.ghostSuffix == "od-bastion")
+        #expect(sshRes.candidates.contains("prod-bastion"))
+    }
 }
