@@ -1,7 +1,9 @@
+import AppKit
 import Foundation
 import NeuralTermCore
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 @Observable
@@ -138,6 +140,14 @@ struct BastionProfilesSheet: View {
                                 HStack(spacing: 6) {
                                     Text(profile.name.isEmpty ? profile.host : profile.name)
                                         .font(.system(size: 13, weight: .semibold))
+                                    if profile.identityFilePath.isEmpty {
+                                        Text("本机私钥")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.white.opacity(0.08), in: Capsule())
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if !bastionStore.totpSecret(for: profile.id).isEmpty {
                                         Text("MFA")
                                             .font(.system(size: 9.5, weight: .bold))
@@ -251,12 +261,35 @@ private struct BastionProfileEditorSheet: View {
                 TextField("主机地址 (Host / IP)", text: $host)
                 TextField("端口 (默认 22)", text: $port)
                 TextField("用户名 (Username)", text: $username)
-                TextField("私钥路径 (可选，如 ~/.ssh/id_ed25519)", text: $identityFilePath)
+
+                HStack(spacing: 8) {
+                    TextField("私钥路径 (留空自动用本机默认私钥)", text: $identityFilePath)
+                    Button("选择…") {
+                        pickSSHKeyFile()
+                    }
+                    .controlSize(.small)
+                    if !identityFilePath.isEmpty {
+                        Button("重置默认") {
+                            identityFilePath = ""
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
                 SecureField("登录密码 (可选，存入 Keychain)", text: $password)
                 SecureField("MFA / TOTP Secret 或 otpauth:// (可选)", text: $totpSecret)
                 TextField("Opt> 快捷目标资产 (可选，如 10.0.1.20)", text: $jumpServerTarget)
             }
             .formStyle(.grouped)
+
+            let localKeys = BastionProfile.detectLocalSSHKeyNames()
+            if identityFilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(localKeys.isEmpty
+                    ? "留空将自动使用本机 SSH Agent 与 ~/.ssh/config 默认认证。"
+                    : "留空将自动使用本机 SSH Agent 与默认私钥（已检测到：\(localKeys.joined(separator: ", "))）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             if !totpSecret.isEmpty, let preview = TOTPGenerator.generate(secretOrURI: totpSecret) {
                 HStack(spacing: 8) {
@@ -290,6 +323,18 @@ private struct BastionProfileEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 540)
+    }
+
+    private func pickSSHKeyFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: (NSHomeDirectory() as NSString).appendingPathComponent(".ssh"))
+        if panel.runModal() == .OK, let url = panel.url {
+            identityFilePath = url.path
+        }
     }
 }

@@ -18,8 +18,16 @@ struct BastionAndVTEnhancementTests {
     func promptDetection() {
         #expect(BastionPromptDetector.detect(in: "Please input [MFA auth]: ") == .mfa)
         #expect(BastionPromptDetector.detect(in: "admin@jump.corp's password:") == .password)
+        #expect(BastionPromptDetector.detect(in: "Enter passphrase for key '/Users/testuser/.ssh/id_ed25519':") == .password)
         #expect(BastionPromptDetector.detect(in: "Page: 1/3\nOpt> ") == .jumpServerMenu)
         #expect(BastionPromptDetector.detect(in: "Connection to jump.corp closed.") == .disconnected)
+    }
+
+    @Test("BastionProfile omits -i flag when identityFilePath is empty to use local default SSH keys")
+    func defaultLocalKeyCommand() {
+        let profile = BastionProfile(name: "Prod Jump", host: "jump.example.com", username: "ops")
+        #expect(!profile.sshCommandLine.contains(" -i "))
+        #expect(profile.sshCommandLine == "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 ops@jump.example.com")
     }
 
     @Test("InteractiveCommandClassifier catches ssh, tmux, kubectl exec, and ignores ls")
