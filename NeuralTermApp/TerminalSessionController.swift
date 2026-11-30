@@ -307,6 +307,11 @@ final class TerminalSessionController: Identifiable {
     var aiBlocks: [AIAssistantBlock] = []
     var shouldOpenAISettings: Bool = false
 
+    // Background completion attention indicator
+    var hasUnreadCompletion: Bool = false
+    var unreadCompletionFailed: Bool = false
+    var onLongCommandFinished: ((Bool) -> Void)?
+
     private let pty = PTYSession()
     private let scanner = SemanticStreamScanner()
     private let contextBuilder = ContextBuilder()
@@ -392,6 +397,13 @@ final class TerminalSessionController: Identifiable {
         pty.terminate()
     }
 
+    func cancelAI() {
+        aiTask?.cancel()
+        aiTask = nil
+        isGeneratingRawAI = false
+        isGeneratingInlineAI = false
+    }
+
     private func launchShell(cols: Int, rows: Int) {
         emulator.resize(cols: cols, rows: rows)
         do {
@@ -419,10 +431,14 @@ final class TerminalSessionController: Identifiable {
                                 self.refreshGitStatus()
                             }
                             if wasRunning && !self.isCommandCurrentlyExecuting,
-                               let started = finishedCandidate?.startedAt,
-                               Date().timeIntervalSince(started) >= 5.0,
-                               !NSApp.isActive {
-                                NSApp.requestUserAttention(.informationalRequest)
+                               let started = finishedCandidate?.startedAt {
+                                let elapsed = Date().timeIntervalSince(started)
+                                if elapsed >= 3.0 {
+                                    self.onLongCommandFinished?(finishedCandidate?.isFailed == true)
+                                }
+                                if elapsed >= 5.0, !NSApp.isActive {
+                                    NSApp.requestUserAttention(.informationalRequest)
+                                }
                             }
                             if self.pendingAutoConnectBastion,
                                let profile = self.activeBastionProfile,

@@ -526,6 +526,7 @@ private struct WorkspaceRootView: View {
     private func tabPill(_ tab: TerminalTab) -> some View {
         let isSelected = (tab.id == workspace.selectedTabID)
         let isBastion = (tab.focusedSession.activeBastionProfile != nil)
+        let unreadSession = isSelected ? nil : tab.root.allSessions.first(where: { $0.hasUnreadCompletion })
         return HStack(spacing: 6) {
             if isBastion {
                 Image(systemName: "shield.lefthalf.filled")
@@ -541,6 +542,13 @@ private struct WorkspaceRootView: View {
                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? .primary : .secondary)
                 .lineLimit(1)
+
+            if let unread = unreadSession {
+                Circle()
+                    .fill(unread.unreadCompletionFailed ? Color.red : Color.blue)
+                    .frame(width: 7, height: 7)
+                    .help(unread.unreadCompletionFailed ? "后台任务执行失败" : "后台任务已完成")
+            }
 
             if workspace.tabs.count > 1 {
                 Button {
@@ -955,6 +963,11 @@ private struct RawScreenAIOverlay: View {
 
                 if session.isGeneratingRawAI {
                     ProgressView().controlSize(.small)
+                    Button("停止") {
+                        session.cancelAI()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 } else {
                     Button("发送") {
                         session.generateRawScreenCommand()
@@ -970,6 +983,22 @@ private struct RawScreenAIOverlay: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+            }
+
+            if session.rawAIPromptText.isEmpty && !session.isGeneratingRawAI && session.rawGeneratedCommand.isEmpty && session.rawAIError == nil {
+                HStack(spacing: 6) {
+                    ForEach(["分析当前屏幕报错", "查找端口占用与进程", "检查磁盘与内存负载"], id: \.self) { quickPrompt in
+                        Button(quickPrompt) {
+                            session.rawAIPromptText = quickPrompt
+                            session.generateRawScreenCommand()
+                        }
+                        .font(.system(size: 10.5))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             if let error = session.rawAIError {

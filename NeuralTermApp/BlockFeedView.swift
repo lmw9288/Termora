@@ -26,10 +26,17 @@ struct BlockFeedView: View {
     var onSaveSnippet: ((CommandBlock) -> Bool)? = nil
 
     @State private var exportedRecently = false
+    @State private var filterFailedOnly = false
+
+    private var failedBlockCount: Int {
+        session.blockStore.blocks.filter(\.isFailed).count
+    }
 
     private var timelineItems: [UnifiedFeedItem] {
-        let cmdItems = session.blockStore.blocks.map { UnifiedFeedItem.command($0) }
-        let aiItems = session.aiBlocks.map { UnifiedFeedItem.ai($0) }
+        let cmdItems = session.blockStore.blocks
+            .filter { !filterFailedOnly || $0.isFailed }
+            .map { UnifiedFeedItem.command($0) }
+        let aiItems = filterFailedOnly ? [] : session.aiBlocks.map { UnifiedFeedItem.ai($0) }
         let all = (cmdItems + aiItems).sorted { $0.sortDate < $1.sortDate }
         let query = session.isSearchBarOpen ? session.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         guard !query.isEmpty else { return all }
@@ -50,13 +57,35 @@ struct BlockFeedView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if timelineItems.isEmpty {
+                    if timelineItems.isEmpty && !filterFailedOnly {
                         welcomeHeader
                     } else {
                         HStack(spacing: 8) {
                             Text("共 \(timelineItems.count) 条记录")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
+
+                            if failedBlockCount > 0 || filterFailedOnly {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.12)) {
+                                        filterFailedOnly.toggle()
+                                    }
+                                } label: {
+                                    Label(
+                                        filterFailedOnly ? "仅看失败 (\(failedBlockCount)) · 点此全部显示" : "仅看失败 (\(failedBlockCount))",
+                                        systemImage: "exclamationmark.circle"
+                                    )
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(
+                                        (filterFailedOnly ? Color.red : Color.orange).opacity(filterFailedOnly ? 0.22 : 0.12),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(filterFailedOnly ? Color.red : Color.orange)
+                                }
+                                .buttonStyle(.plain)
+                            }
 
                             Spacer()
 
@@ -456,6 +485,8 @@ private struct InPlaceCommandBlockCard: View {
         return block.output.components(separatedBy: .newlines).map { [ANSISegment(text: $0)] }
     }
 
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     private func buildAttributedOutput(from lines: [[ANSISegment]]) -> AttributedString {
         var result = AttributedString()
         for (lineIdx, row) in lines.enumerated() {
@@ -483,6 +514,20 @@ private struct InPlaceCommandBlockCard: View {
                 }
                 if seg.attributes.contains(.underline) {
                     attrStr.underlineStyle = .single
+                }
+                if seg.text.contains("http"), let detector = Self.linkDetector {
+                    let nsText = seg.text as NSString
+                    for match in detector.matches(in: seg.text, range: NSRange(location: 0, length: nsText.length)) {
+                        guard let url = match.url,
+                              url.scheme == "http" || url.scheme == "https",
+                              let strRange = Range(match.range, in: seg.text),
+                              let lower = AttributedString.Index(strRange.lowerBound, within: attrStr),
+                              let upper = AttributedString.Index(strRange.upperBound, within: attrStr) else {
+                            continue
+                        }
+                        attrStr[lower..<upper].link = url
+                        attrStr[lower..<upper].underlineStyle = .single
+                    }
                 }
                 result.append(attrStr)
             }

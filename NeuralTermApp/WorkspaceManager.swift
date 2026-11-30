@@ -139,7 +139,13 @@ final class WorkspaceStore {
     let snippetStore = SnippetStore()
     var tabs: [TerminalTab] = []
     var selectedTabID: UUID {
-        didSet { saveLayout() }
+        didSet {
+            for session in activeTab.root.allSessions {
+                session.hasUnreadCompletion = false
+                session.unreadCompletionFailed = false
+            }
+            saveLayout()
+        }
     }
 
     init() {
@@ -309,6 +315,13 @@ final class WorkspaceStore {
     func refreshBroadcastHandlers(for tab: TerminalTab) {
         let sessions = tab.root.allSessions
         for session in sessions {
+            session.onLongCommandFinished = { [weak self, weak tab, weak session] failed in
+                guard let self, let tab, let session else { return }
+                if self.selectedTabID != tab.id {
+                    session.hasUnreadCompletion = true
+                    session.unreadCompletionFailed = failed
+                }
+            }
             session.onBroadcastInput = { [weak tab, weak session] text in
                 guard let tab, let session, tab.isBroadcastInput else { return }
                 for peer in tab.root.allSessions where peer.id != session.id {
