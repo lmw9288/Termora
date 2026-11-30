@@ -331,6 +331,12 @@ final class TerminalSessionController: Identifiable {
                             if self.blockStore.currentDirectory != prevDir || (wasRunning && !self.isCommandCurrentlyExecuting) {
                                 self.refreshGitStatus()
                             }
+                            if self.pendingAutoConnectBastion,
+                               let profile = self.activeBastionProfile,
+                               events.contains(.promptStart) || events.contains(.commandInputStart) {
+                                self.pendingAutoConnectBastion = false
+                                self.sendInput("\(profile.sshCommandLine)\r")
+                            }
                         }
                         self.updatePassthroughAndBastionState(termios: termiosState, screenTail: screenTail)
                         self.scrollOffset = 0
@@ -348,10 +354,11 @@ final class TerminalSessionController: Identifiable {
             )
 
             if pendingAutoConnectBastion, let profile = activeBastionProfile {
-                pendingAutoConnectBastion = false
                 Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    self?.sendInput("\(profile.sshCommandLine)\r")
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard let self, self.pendingAutoConnectBastion else { return }
+                    self.pendingAutoConnectBastion = false
+                    self.sendInput("\(profile.sshCommandLine)\r")
                 }
             }
         } catch {

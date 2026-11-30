@@ -322,6 +322,7 @@ private struct SplitNodeContainerView: View {
                 isFocusedPane: session.id == focusedPaneID,
                 onFocused: { onFocusPane(session.id) }
             )
+            .id(session.id)
             .overlay(
                 Rectangle()
                     .stroke(
