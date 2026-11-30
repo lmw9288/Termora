@@ -8,6 +8,7 @@ struct ModernInputEditorView: View {
     let onFocused: () -> Void
 
     var body: some View {
+        let theme = session.settings.activeTheme
         VStack(alignment: .leading, spacing: 6) {
             // Tab completion suggestions pill bar
             if !session.completionSuggestions.isEmpty {
@@ -54,7 +55,7 @@ struct ModernInputEditorView: View {
             HStack(spacing: 8) {
                 Text(abbreviateHome(session.blockStore.currentDirectory))
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color(red: 0.45, green: 0.74, blue: 1.0))
+                    .foregroundStyle(Color(red: theme.accent.r, green: theme.accent.g, blue: theme.accent.b))
                     .lineLimit(1)
 
                 if let git = session.gitStatus {
@@ -116,6 +117,8 @@ struct ModernInputEditorView: View {
 
                 CommandEditorRepresentable(
                     text: $session.inputText,
+                    theme: session.settings.activeTheme,
+                    fontSize: session.settings.fontSize,
                     isFocusedPane: isFocusedPane && !session.shouldShowRawTerminal && !session.isSearchBarOpen,
                     onFocused: onFocused,
                     onSubmit: {
@@ -175,21 +178,21 @@ struct ModernInputEditorView: View {
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.black.opacity(0.32))
+                    .fill(Color(red: theme.surface.r, green: theme.surface.g, blue: theme.surface.b, opacity: 0.78))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
                         session.isInputAIMode
-                            ? Color.blue.opacity(0.65)
-                            : (isFocusedPane ? Color.white.opacity(0.22) : Color.white.opacity(0.08)),
+                            ? Color(red: theme.accent.r, green: theme.accent.g, blue: theme.accent.b, opacity: 0.75)
+                            : (theme.isDark ? Color.white : Color.black).opacity(isFocusedPane ? 0.22 : 0.10),
                         lineWidth: 1
                     )
             )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.black.opacity(0.22))
+        .background(Color(red: theme.background.r, green: theme.background.g, blue: theme.background.b, opacity: 0.35))
     }
 
     private func abbreviateHome(_ path: String) -> String {
@@ -204,6 +207,8 @@ struct ModernInputEditorView: View {
 
 private struct CommandEditorRepresentable: NSViewRepresentable {
     @Binding var text: String
+    let theme: TerminalTheme
+    let fontSize: Double
     let isFocusedPane: Bool
     let onFocused: () -> Void
     let onSubmit: () -> Void
@@ -232,10 +237,12 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
-        textView.font = NSFont(name: "SFMono-Regular", size: 13.5)
-            ?? NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
-        textView.textColor = NSColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
-        textView.insertionPointColor = NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: 1.0)
+        textView.font = NSFont(name: "SFMono-Regular", size: CGFloat(fontSize))
+            ?? NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        let fg = theme.foreground
+        let cur = theme.cursor
+        textView.textColor = NSColor(red: fg.r, green: fg.g, blue: fg.b, alpha: 1.0)
+        textView.insertionPointColor = NSColor(red: cur.r, green: cur.g, blue: cur.b, alpha: 1.0)
         textView.textContainerInset = NSSize(width: 0, height: 2)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -250,6 +257,12 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? CommandEditorNSTextView else { return }
+        let fg = theme.foreground
+        let cur = theme.cursor
+        textView.font = NSFont(name: "SFMono-Regular", size: CGFloat(fontSize))
+            ?? NSFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+        textView.textColor = NSColor(red: fg.r, green: fg.g, blue: fg.b, alpha: 1.0)
+        textView.insertionPointColor = NSColor(red: cur.r, green: cur.g, blue: cur.b, alpha: 1.0)
         if textView.string != text && !textView.hasMarkedText() {
             textView.string = text
             textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
