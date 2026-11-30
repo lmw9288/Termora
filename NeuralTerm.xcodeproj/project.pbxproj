@@ -7,20 +7,25 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		02A642821D873FC690EE3F42 /* MetalTerminalRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D73FCFCBA4DDF3B0D3EEBB87 /* MetalTerminalRenderer.swift */; };
 		057E5E22E1E9739FBF9F6CD4 /* ModernInputEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */; };
 		17FC8B260BA0806E83BECEE3 /* WorkspaceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */; };
 		1E2FA9E6274AFA287EB57F16 /* NeuralTermApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0893AA659946870E150938 /* NeuralTermApp.swift */; };
 		23551E23F3AFEAFFC285BCB2 /* NeuralTermCore in Frameworks */ = {isa = PBXBuildFile; productRef = 499B11429BFE74984211D5A3 /* NeuralTermCore */; };
 		2AA3C2C6740252667F642795 /* BlockFeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C4AA817465AECBFB83035F /* BlockFeedView.swift */; };
+		6422AB8E8F23991D7113FA2A /* SnippetsAndPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38F0C9016ABDC289363F2CA6 /* SnippetsAndPalette.swift */; };
 		69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */; };
 		6A363F2CF81E9499ADD11E48 /* BastionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 714E51C711734D284205FC04 /* BastionStore.swift */; };
 		786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */; };
+		B5775FA07E12C15459271157 /* MetalGlyphAtlas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 661B27C59742699B9472F42D /* MetalGlyphAtlas.swift */; };
 		F2BBDFCB2941E86418A4DC76 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DA597142AC484C3FF3A8D687 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0D0893AA659946870E150938 /* NeuralTermApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeuralTermApp.swift; sourceTree = "<group>"; };
+		38F0C9016ABDC289363F2CA6 /* SnippetsAndPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetsAndPalette.swift; sourceTree = "<group>"; };
 		656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCanvasView.swift; sourceTree = "<group>"; };
+		661B27C59742699B9472F42D /* MetalGlyphAtlas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalGlyphAtlas.swift; sourceTree = "<group>"; };
 		714E51C711734D284205FC04 /* BastionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BastionStore.swift; sourceTree = "<group>"; };
 		7931E78054C373523AEFDF30 /* NeuralTermCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NeuralTermCore; path = Packages/NeuralTermCore; sourceTree = SOURCE_ROOT; };
 		80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernInputEditorView.swift; sourceTree = "<group>"; };
@@ -28,6 +33,7 @@
 		94C4AA817465AECBFB83035F /* BlockFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockFeedView.swift; sourceTree = "<group>"; };
 		CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionController.swift; sourceTree = "<group>"; };
 		D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceManager.swift; sourceTree = "<group>"; };
+		D73FCFCBA4DDF3B0D3EEBB87 /* MetalTerminalRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalTerminalRenderer.swift; sourceTree = "<group>"; };
 		DA597142AC484C3FF3A8D687 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -58,8 +64,11 @@
 				DA597142AC484C3FF3A8D687 /* Assets.xcassets */,
 				714E51C711734D284205FC04 /* BastionStore.swift */,
 				94C4AA817465AECBFB83035F /* BlockFeedView.swift */,
+				661B27C59742699B9472F42D /* MetalGlyphAtlas.swift */,
+				D73FCFCBA4DDF3B0D3EEBB87 /* MetalTerminalRenderer.swift */,
 				80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */,
 				0D0893AA659946870E150938 /* NeuralTermApp.swift */,
+				38F0C9016ABDC289363F2CA6 /* SnippetsAndPalette.swift */,
 				656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */,
 				CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */,
 				D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */,
@@ -160,8 +169,11 @@
 			files = (
 				6A363F2CF81E9499ADD11E48 /* BastionStore.swift in Sources */,
 				2AA3C2C6740252667F642795 /* BlockFeedView.swift in Sources */,
+				B5775FA07E12C15459271157 /* MetalGlyphAtlas.swift in Sources */,
+				02A642821D873FC690EE3F42 /* MetalTerminalRenderer.swift in Sources */,
 				057E5E22E1E9739FBF9F6CD4 /* ModernInputEditorView.swift in Sources */,
 				1E2FA9E6274AFA287EB57F16 /* NeuralTermApp.swift in Sources */,
+				6422AB8E8F23991D7113FA2A /* SnippetsAndPalette.swift in Sources */,
 				786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */,
 				69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */,
 				17FC8B260BA0806E83BECEE3 /* WorkspaceManager.swift in Sources */,
