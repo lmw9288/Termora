@@ -23,6 +23,15 @@ public struct TerminalSnapshot: Sendable {
     public let title: String
     public let applicationCursorKeys: Bool
     public let bracketedPasteMode: Bool
+    public let mouseReportingEnabled: Bool
+    public let sgrMouseMode: Bool
+}
+
+public struct TerminalSearchMatch: Equatable, Sendable {
+    public let totalRow: Int
+    public let col: Int
+    public let length: Int
+    public let requiredScrollOffset: Int
 }
 
 /// Self-contained VT500-compatible terminal emulator maintaining primary + scrollback
@@ -61,6 +70,16 @@ public final class TerminalEmulator: @unchecked Sendable {
     private var applicationCursorKeys: Bool = false
     private var bracketedPasteMode: Bool = false
     private var originMode: Bool = false
+    private var mouseReportingEnabled: Bool = false
+    private var sgrMouseMode: Bool = false
+
+    private enum Charset {
+        case ascii
+        case decSpecialGraphics
+    }
+    private var charsetG0: Charset = .ascii
+    private var charsetG1: Charset = .ascii
+    private var useG1: Bool = false
 
     private var title: String = "NeuralTerm"
 
@@ -139,7 +158,9 @@ public final class TerminalEmulator: @unchecked Sendable {
                 scrollOffset: 0,
                 title: title,
                 applicationCursorKeys: applicationCursorKeys,
-                bracketedPasteMode: bracketedPasteMode
+                bracketedPasteMode: bracketedPasteMode,
+                mouseReportingEnabled: mouseReportingEnabled,
+                sgrMouseMode: sgrMouseMode
             )
         }
 
@@ -165,8 +186,76 @@ public final class TerminalEmulator: @unchecked Sendable {
             scrollOffset: clampedOffset,
             title: title,
             applicationCursorKeys: applicationCursorKeys,
-            bracketedPasteMode: bracketedPasteMode
+            bracketedPasteMode: bracketedPasteMode,
+            mouseReportingEnabled: mouseReportingEnabled,
+            sgrMouseMode: sgrMouseMode
         )
+    }
+
+    /// Extracts recent visible/scrollback plain text for AI context in Raw/JumpServer mode.
+    public func recentPlainText(maxLines: Int = 90) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let allRows: [[TerminalCell]] = isAlternateScreen ? alternateGrid : (scrollback + primaryGrid)
+        let slice = allRows.suffix(max(1, maxLines))
+        var lines: [String] = []
+        for row in slice {
+            var line = ""
+            for cell in row where cell.width != 0 {
+                line.append(cell.character)
+            }
+            lines.append(line.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression))
+        }
+        while lines.last?.isEmpty == true {
+            lines.removeLast()
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public func search(query: String) -> [TerminalSearchMatch] {
+        let needle = query.trimmingCharacters(in: .newlines)
+        guard !needle.isEmpty else { return [] }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let allRows: [[TerminalCell]] = isAlternateScreen ? alternateGrid : (scrollback + primaryGrid)
+        let totalCount = allRows.count
+        var matches: [TerminalSearchMatch] = []
+
+        for (r, row) in allRows.enumerated() {
+            var colMap: [Int] = []
+            var line = ""
+            for (c, cell) in row.enumerated() where cell.width != 0 {
+                colMap.append(c)
+                line.append(cell.character)
+            }
+            var searchStart = line.startIndex
+            while let foundRange = line.range(of: needle, options: [.caseInsensitive], range: searchStart..<line.endIndex) {
+                let charOffset = line.distance(from: line.startIndex, to: foundRange.lowerBound)
+                let col = charOffset < colMap.count ? colMap[charOffset] : 0
+                let offsetFromBottom: Int
+                if isAlternateScreen {
+                    offsetFromBottom = 0
+                } else {
+                    let topOfBottomView = max(0, totalCount - rows)
+                    if r < topOfBottomView {
+                        offsetFromBottom = min(scrollback.count, topOfBottomView - r + max(0, rows / 2))
+                    } else {
+                        offsetFromBottom = 0
+                    }
+                }
+                matches.append(TerminalSearchMatch(
+                    totalRow: r,
+                    col: col,
+                    length: needle.count,
+                    requiredScrollOffset: offsetFromBottom
+                ))
+                searchStart = foundRange.upperBound
+            }
+        }
+        return matches
     }
 
     public var isApplicationCursorKeys: Bool {
@@ -194,7 +283,12 @@ public final class TerminalEmulator: @unchecked Sendable {
                 return
             } else if byte < 0x80 {
                 flushInvalidUTF8IfNeeded()
-                putCharacter(Character(UnicodeScalar(byte)))
+                let activeCharset = useG1 ? charsetG1 : charsetG0
+                if activeCharset == .decSpecialGraphics, let mapped = Self.decSpecialGraphicsMap[byte] {
+                    putCharacter(mapped)
+                } else {
+                    putCharacter(Character(UnicodeScalar(byte)))
+                }
             } else {
                 utf8Buffer.append(byte)
                 if let scalar = tryDecodeUTF8Buffer() {
@@ -207,8 +301,12 @@ public final class TerminalEmulator: @unchecked Sendable {
 
         case .escapeIntermediate(let intermediate):
             if byte >= 0x30 && byte <= 0x7E {
-                // Ignore charset designation (ESC ( B, etc.)
-                _ = intermediate
+                let targetCharset: Charset = (byte == 0x30) ? .decSpecialGraphics : .ascii
+                if intermediate == 0x28 { // '(' -> G0
+                    charsetG0 = targetCharset
+                } else if intermediate == 0x29 { // ')' -> G1
+                    charsetG1 = targetCharset
+                }
                 parseState = .ground
             } else if byte == 0x1B {
                 parseState = .escape
@@ -317,6 +415,10 @@ public final class TerminalEmulator: @unchecked Sendable {
         case 0x0D: // CR
             pendingWrap = false
             cursorCol = 0
+        case 0x0E: // SO -> invoke G1
+            useG1 = true
+        case 0x0F: // SI -> invoke G0
+            useG1 = false
         case 0x1B: // ESC
             parseState = .escape
         default:
@@ -668,6 +770,10 @@ public final class TerminalEmulator: @unchecked Sendable {
                 switchAlternateScreen(false, clearOnEnter: false)
                 restoreCursor()
             }
+        case 1000, 1002, 1003:
+            mouseReportingEnabled = enabled
+        case 1006:
+            sgrMouseMode = enabled
         case 2004:
             bracketedPasteMode = enabled
         default:
@@ -862,7 +968,22 @@ public final class TerminalEmulator: @unchecked Sendable {
         applicationCursorKeys = false
         bracketedPasteMode = false
         originMode = false
+        mouseReportingEnabled = false
+        sgrMouseMode = false
+        charsetG0 = .ascii
+        charsetG1 = .ascii
+        useG1 = false
     }
+
+    private static let decSpecialGraphicsMap: [UInt8: Character] = [
+        0x60: "◆", 0x61: "▒", 0x66: "°", 0x67: "±",
+        0x6A: "┘", 0x6B: "┐", 0x6C: "┌", 0x6D: "└",
+        0x6E: "┼", 0x6F: "⎺", 0x70: "⎻", 0x71: "─",
+        0x72: "⎼", 0x73: "⎽", 0x74: "├", 0x75: "┤",
+        0x76: "┴", 0x77: "┬", 0x78: "│", 0x79: "≤",
+        0x7A: "≥", 0x7B: "π", 0x7C: "≠", 0x7D: "£",
+        0x7E: "·"
+    ]
 
     private static func makeBlankGrid(cols: Int, rows: Int, template: TerminalCell = .blank) -> [[TerminalCell]] {
         Array(repeating: Array(repeating: template, count: cols), count: rows)

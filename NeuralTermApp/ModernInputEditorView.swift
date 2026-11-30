@@ -150,7 +150,7 @@ struct ModernInputEditorView: View {
 
                 if !session.isInputAIMode {
                     Button {
-                        session.activateInlineAIHelper()
+                        session.activateAIHelper()
                     } label: {
                         Image(systemName: "sparkles")
                             .font(.system(size: 12))

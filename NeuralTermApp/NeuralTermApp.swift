@@ -6,15 +6,17 @@ import SwiftUI
 struct NeuralTermApp: App {
     @State private var workspace = WorkspaceStore()
     @State private var showSettingsSheet = false
+    @State private var showBastionSheet = false
 
     var body: some Scene {
         WindowGroup(workspace.activeTab.displayTitle) {
             WorkspaceRootView(
                 workspace: workspace,
-                showSettingsSheet: $showSettingsSheet
+                showSettingsSheet: $showSettingsSheet,
+                showBastionSheet: $showBastionSheet
             )
             .preferredColorScheme(.dark)
-            .frame(minWidth: 820, minHeight: 540)
+            .frame(minWidth: 860, minHeight: 560)
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -25,7 +27,14 @@ struct NeuralTermApp: App {
                 .keyboardShortcut("t", modifiers: .command)
             }
 
-            CommandMenu("分屏与会话") {
+            CommandMenu("分屏与堡垒机") {
+                Button("堡垒机 / JumpServer 连接管理...") {
+                    showBastionSheet = true
+                }
+                .keyboardShortcut("g", modifiers: .command)
+
+                Divider()
+
                 Button("左右分屏") {
                     workspace.splitActivePane(axis: .horizontal)
                 }
@@ -48,13 +57,18 @@ struct NeuralTermApp: App {
 
                 Divider()
 
-                Button("切换 Block 流 / 经典直通模式") {
+                Button("切换 Block 流 / 纯直通模式") {
                     workspace.activeSession.isClassicRawMode.toggle()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
-                Button("AI 生成命令 (#)") {
-                    workspace.activeSession.activateInlineAIHelper()
+                Button("终端内查找") {
+                    workspace.activeSession.isSearchBarOpen.toggle()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("AI 生成命令") {
+                    workspace.activeSession.activateAIHelper()
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
@@ -70,7 +84,7 @@ struct NeuralTermApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
-                Button("AI 模型与密钥设置...") {
+                Button("AI 与终端设置...") {
                     showSettingsSheet = true
                 }
                 .keyboardShortcut(",", modifiers: .command)
@@ -82,6 +96,7 @@ struct NeuralTermApp: App {
 private struct WorkspaceRootView: View {
     @Bindable var workspace: WorkspaceStore
     @Binding var showSettingsSheet: Bool
+    @Binding var showBastionSheet: Bool
 
     var body: some View {
         ZStack {
@@ -107,11 +122,15 @@ private struct WorkspaceRootView: View {
         .sheet(isPresented: $showSettingsSheet) {
             AISettingsSheet(settings: workspace.aiSettings)
         }
+        .sheet(isPresented: $showBastionSheet) {
+            BastionProfilesSheet(bastionStore: workspace.bastionStore) { profile in
+                workspace.connectBastion(profile)
+            }
+        }
     }
 
     private var minimalTabBar: some View {
         HStack(spacing: 6) {
-            // Leave room for macOS traffic-light window controls
             Spacer().frame(width: 68)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -137,6 +156,24 @@ private struct WorkspaceRootView: View {
 
             HStack(spacing: 6) {
                 Button {
+                    showBastionSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.green)
+                        Text("堡垒机")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("堡垒机 / JumpServer 连接管理 (⌘G)")
+
+                Button {
                     workspace.splitActivePane(axis: .horizontal)
                 } label: {
                     Image(systemName: "rectangle.split.2x1")
@@ -161,15 +198,22 @@ private struct WorkspaceRootView: View {
                 Button {
                     workspace.activeSession.isClassicRawMode.toggle()
                 } label: {
-                    Text(workspace.activeSession.shouldShowRawTerminal ? "经典模式" : "Block 模式")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.07), in: Capsule())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        if workspace.activeSession.isAutoPassthroughActive && !workspace.activeSession.isClassicRawMode {
+                            Circle()
+                                .fill(Color.purple)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(workspace.activeSession.shouldShowRawTerminal ? "直通模式" : "Block 模式")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.07), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("切换视图模式 (⌘\\)")
+                .help("切换 Block 模式 / 纯直通模式 (⌘\\)")
 
                 Button {
                     showSettingsSheet = true
@@ -188,7 +232,7 @@ private struct WorkspaceRootView: View {
                     .background(Color.white.opacity(0.07), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("AI 模型设置 (⌘,)")
+                .help("AI 与终端设置 (⌘,)")
             }
             .padding(.trailing, 10)
         }
@@ -197,10 +241,17 @@ private struct WorkspaceRootView: View {
 
     private func tabPill(_ tab: TerminalTab) -> some View {
         let isSelected = (tab.id == workspace.selectedTabID)
+        let isBastion = (tab.focusedSession.activeBastionProfile != nil)
         return HStack(spacing: 6) {
-            Circle()
-                .fill(tab.focusedSession.isRunning ? Color.green : Color.orange)
-                .frame(width: 6, height: 6)
+            if isBastion {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.green)
+            } else {
+                Circle()
+                    .fill(tab.focusedSession.isRunning ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
+            }
 
             Text(tab.displayTitle)
                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
@@ -270,18 +321,32 @@ private struct SplitNodeContainerView: View {
 }
 
 private struct TerminalPaneContainerView: View {
-    let session: TerminalSessionController
+    @Bindable var session: TerminalSessionController
     let isFocusedPane: Bool
     let onFocused: () -> Void
 
     var body: some View {
-        ZStack {
-            // Keep PTY canvas mounted in background for startIfNeeded + instant TUI switching
-            TerminalCanvasRepresentable(
-                session: session,
-                isFocusedPane: isFocusedPane,
-                onFocused: onFocused
-            )
+        ZStack(alignment: .topTrailing) {
+            // Raw PTY canvas (automatically active for SSH / JumpServer / password / TUI / Classic mode)
+            VStack(spacing: 0) {
+                if session.shouldShowRawTerminal, let promptBannerKind = session.detectedBastionPrompt {
+                    BastionSmartBanner(session: session, kind: promptBannerKind)
+                }
+
+                ZStack(alignment: .bottom) {
+                    TerminalCanvasRepresentable(
+                        session: session,
+                        isFocusedPane: isFocusedPane,
+                        onFocused: onFocused
+                    )
+
+                    if session.shouldShowRawTerminal && session.isRawCommandOverlayOpen {
+                        RawScreenAIOverlay(session: session)
+                            .padding(16)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+            }
             .opacity(session.shouldShowRawTerminal ? 1 : 0)
             .allowsHitTesting(session.shouldShowRawTerminal)
 
@@ -303,7 +368,257 @@ private struct TerminalPaneContainerView: View {
                     )
                 }
             }
+
+            if session.isSearchBarOpen {
+                TerminalSearchBar(session: session)
+                    .padding(12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
+    }
+}
+
+private struct BastionSmartBanner: View {
+    let session: TerminalSessionController
+    let kind: BastionPromptKind
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            bannerContent
+        }
+    }
+
+    @ViewBuilder
+    private var bannerContent: some View {
+        switch kind {
+        case .mfa:
+            if let code = session.currentMFACode() {
+                HStack(spacing: 10) {
+                    Image(systemName: "lock.shield.fill")
+                        .foregroundStyle(.blue)
+                    Text("检测到 MFA 动态验证")
+                        .font(.caption.weight(.medium))
+                    Text("\(code.digits)")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                    Text("(\(code.remainingSeconds)s)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("一键填入并回车") {
+                        session.sendCurrentMFACode()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.blue.opacity(0.16))
+            }
+
+        case .password:
+            if session.savedBastionPassword() != nil {
+                HStack(spacing: 10) {
+                    Image(systemName: "key.fill")
+                        .foregroundStyle(.orange)
+                    Text("检测到密码输入提示")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Button("填入 Keychain 密码并回车") {
+                        session.sendSavedBastionPassword()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.16))
+            }
+
+        case .jumpServerMenu:
+            if let target = session.activeBastionProfile?.jumpServerTarget, !target.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.right.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("检测到 JumpServer 资产菜单 (Opt>)")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Button("直达资产: \(target)") {
+                        session.sendJumpServerTarget()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.16))
+            }
+
+        case .disconnected:
+            if session.activeBastionProfile != nil {
+                HStack(spacing: 10) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .foregroundStyle(.red)
+                    Text("堡垒机会话已断开")
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Button("一键重连") {
+                        session.reconnectBastion()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.16))
+            }
+        }
+    }
+}
+
+private struct RawScreenAIOverlay: View {
+    @Bindable var session: TerminalSessionController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.blue)
+                TextField("基于当前远程屏幕内容生成命令（不会自动回车）…", text: $session.rawAIPromptText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .onSubmit {
+                        session.generateRawScreenCommand()
+                    }
+
+                if session.isGeneratingRawAI {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("生成") {
+                        session.generateRawScreenCommand()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                Button {
+                    session.isRawCommandOverlayOpen = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let error = session.rawAIError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if !session.rawGeneratedCommand.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(session.rawGeneratedCommand)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                        .textSelection(.enabled)
+
+                    HStack {
+                        if session.lastRedactionCount > 0 {
+                            Text("已自动脱敏 \(session.lastRedactionCount) 处密钥")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                        Spacer()
+                        Button("键入终端") {
+                            session.typeRawGeneratedCommand(execute: false)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("键入并回车执行") {
+                            session.typeRawGeneratedCommand(execute: true)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.blue.opacity(0.4), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+    }
+}
+
+private struct TerminalSearchBar: View {
+    @Bindable var session: TerminalSessionController
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("查找终端输出…", text: Binding(
+                get: { session.searchQuery },
+                set: { session.updateSearch(query: $0) }
+            ))
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .frame(width: 170)
+            .onSubmit {
+                session.nextSearchMatch(forward: true)
+            }
+
+            if !session.searchQuery.isEmpty {
+                Text(session.searchMatches.isEmpty
+                    ? "0 匹配"
+                    : "\(session.activeSearchMatchIndex + 1)/\(session.searchMatches.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                session.nextSearchMatch(forward: false)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.caption2)
+            }
+            .buttonStyle(.plain)
+            .disabled(session.searchMatches.isEmpty)
+
+            Button {
+                session.nextSearchMatch(forward: true)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption2)
+            }
+            .buttonStyle(.plain)
+            .disabled(session.searchMatches.isEmpty)
+
+            Button {
+                session.closeSearch()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.white.opacity(0.15), lineWidth: 1)
+        )
     }
 }
 
@@ -331,7 +646,7 @@ private struct AISettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("NeuralTerm AI 设置")
+            Text("NeuralTerm 设置")
                 .font(.title3.weight(.semibold))
 
             HStack(spacing: 8) {
@@ -345,9 +660,14 @@ private struct AISettingsSheet: View {
             }
 
             Form {
-                TextField("Base URL", text: $settings.baseURLString)
-                TextField("Model", text: $settings.modelName)
-                SecureField("API Key (存入 macOS Keychain)", text: $settings.apiKey)
+                Section("终端交互策略") {
+                    Toggle("新建标签默认纯直通模式（重度 JumpServer/SSH 推荐）", isOn: $settings.defaultRawMode)
+                }
+                Section("AI 模型接口") {
+                    TextField("Base URL", text: $settings.baseURLString)
+                    TextField("Model", text: $settings.modelName)
+                    SecureField("API Key (存入 macOS Keychain)", text: $settings.apiKey)
+                }
             }
             .formStyle(.grouped)
 
@@ -363,6 +683,6 @@ private struct AISettingsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 520)
     }
 }

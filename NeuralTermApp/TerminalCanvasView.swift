@@ -16,8 +16,16 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
         _ = session.renderRevision
         nsView.onFocused = onFocused
         nsView.scheduleCoalescedRedraw()
-        if isFocusedPane && nsView.window?.firstResponder !== nsView && session.shouldShowRawTerminal {
-            nsView.window?.makeFirstResponder(nsView)
+        if isFocusedPane
+            && session.shouldShowRawTerminal
+            && !session.isRawCommandOverlayOpen
+            && !session.isSearchBarOpen
+            && nsView.window?.firstResponder !== nsView {
+            DispatchQueue.main.async {
+                if nsView.window?.firstResponder !== nsView {
+                    nsView.window?.makeFirstResponder(nsView)
+                }
+            }
         }
     }
 }
@@ -140,9 +148,14 @@ final class TerminalCanvasNSView: NSView {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         let isFocused = (window?.firstResponder === self)
 
-        // 1. Cell backgrounds & selection highlights (coalesced contiguous runs)
+        // 1. Cell backgrounds, search highlights & selection highlights
+        let visibleStartTotalRow = snap.isAlternateScreen
+            ? 0
+            : max(0, (snap.scrollbackCount + snap.rows) - snap.rows - snap.scrollOffset)
+
         for (r, rowCells) in snap.visibleRows.enumerated() {
             let y = paddingY + CGFloat(r) * cellHeight
+            let absoluteRow = visibleStartTotalRow + r
             for (c, cell) in rowCells.enumerated() {
                 if cell.width == 0 { continue }
                 let spanCols = CGFloat(max(1, Int(cell.width)))
@@ -155,6 +168,9 @@ final class TerminalCanvasNSView: NSView {
 
                 if isCellSelected(row: r, col: c) {
                     ctx.setFillColor(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.45).cgColor)
+                    ctx.fill(rect)
+                } else if let matchColor = searchHighlightColor(absoluteRow: absoluteRow, col: c) {
+                    ctx.setFillColor(matchColor)
                     ctx.fill(rect)
                 } else {
                     let isInverse = cell.attributes.contains(.inverse)
@@ -277,9 +293,22 @@ final class TerminalCanvasNSView: NSView {
         onFocused()
         window?.makeFirstResponder(self)
         let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        if snap.mouseReportingEnabled && snap.sgrMouseMode {
+            session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)M")
+            return
+        }
         selectionAnchor = pos
         selectionEnd = pos
         needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        if snap.mouseReportingEnabled && snap.sgrMouseMode {
+            let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
+            session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)m")
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -288,6 +317,16 @@ final class TerminalCanvasNSView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        if snap.mouseReportingEnabled && snap.sgrMouseMode {
+            let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
+            if event.scrollingDeltaY > 0.5 {
+                session.sendInput("\u{1B}[<64;\(pos.col + 1);\(pos.row + 1)M")
+            } else if event.scrollingDeltaY < -0.5 {
+                session.sendInput("\u{1B}[<65;\(pos.col + 1);\(pos.row + 1)M")
+            }
+            return
+        }
         if event.hasPreciseScrollingDeltas {
             scrollAccumulator += event.scrollingDeltaY
             let threshold = max(6.0, cellHeight * 0.65)
@@ -302,6 +341,17 @@ final class TerminalCanvasNSView: NSView {
                 session.scrollBy(lines: delta)
             }
         }
+    }
+
+    private func searchHighlightColor(absoluteRow: Int, col: Int) -> CGColor? {
+        guard !session.searchMatches.isEmpty else { return nil }
+        for (idx, match) in session.searchMatches.enumerated() where match.totalRow == absoluteRow {
+            if col >= match.col && col < match.col + match.length {
+                let isActive = (idx == session.activeSearchMatchIndex)
+                return NSColor.systemYellow.withAlphaComponent(isActive ? 0.55 : 0.25).cgColor
+            }
+        }
+        return nil
     }
 
     private func gridPosition(for point: NSPoint) -> GridPosition {
