@@ -1,0 +1,358 @@
+import AppKit
+import NeuralTermCore
+import SwiftUI
+
+struct ModernInputEditorView: View {
+    @Bindable var session: TerminalSessionController
+    let isFocusedPane: Bool
+    let onFocused: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Tab completion suggestions pill bar
+            if !session.completionSuggestions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(session.completionSuggestions, id: \.self) { item in
+                            Button {
+                                session.applyCompletion(item)
+                            } label: {
+                                Text(item)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            if let error = session.inlineAIError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        session.inlineAIError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 4)
+            }
+
+            // Context bar: cwd + git branch + running indicator
+            HStack(spacing: 8) {
+                Text(abbreviateHome(session.blockStore.currentDirectory))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(red: 0.45, green: 0.74, blue: 1.0))
+                    .lineLimit(1)
+
+                if let git = session.gitStatus {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 10))
+                        Text(git.branch + (git.isDirty ? "*" : ""))
+                            .font(.system(size: 11, design: .monospaced))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        (git.isDirty ? Color.orange : Color.green).opacity(0.16),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(git.isDirty ? Color.orange : Color.green)
+                }
+
+                if session.isCommandCurrentlyExecuting {
+                    Button {
+                        session.sendInterrupt()
+                    } label: {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("运行中 · 点此中断 (^C)")
+                                .font(.system(size: 10.5))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1.5)
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                if session.isGeneratingInlineAI {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("AI 生成中…")
+                            .font(.caption2)
+                            .foregroundStyle(.blue)
+                    }
+                } else {
+                    Text(session.isInputAIMode ? "AI 模式 · 回车生成" : "# AI · ⇧↩ 换行 · Tab 补全")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(session.isInputAIMode ? Color.blue : Color.secondary)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            // Native multi-line NSTextView editor
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: session.isInputAIMode ? "sparkles" : "chevron.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(session.isInputAIMode ? Color.blue : Color.green)
+                    .padding(.top, 5)
+
+                CommandEditorRepresentable(
+                    text: $session.inputText,
+                    isFocusedPane: isFocusedPane,
+                    onFocused: onFocused,
+                    onSubmit: {
+                        session.submitInputEditor()
+                    },
+                    onHistoryUp: {
+                        session.navigateHistory(up: true)
+                    },
+                    onHistoryDown: {
+                        session.navigateHistory(up: false)
+                    },
+                    onTabComplete: {
+                        session.triggerTabCompletion()
+                    },
+                    onCtrlC: {
+                        if session.inputText.isEmpty || session.isCommandCurrentlyExecuting {
+                            session.sendInterrupt()
+                        } else {
+                            session.inputText = ""
+                        }
+                    },
+                    onPassthroughKey: { str in
+                        // If a process is actively running and input box is empty, forward raw keystrokes (e.g. y/n)
+                        if session.isCommandCurrentlyExecuting && session.inputText.isEmpty {
+                            session.sendInput(str)
+                            return true
+                        }
+                        return false
+                    }
+                )
+                .frame(minHeight: 24, maxHeight: 110)
+
+                if !session.isInputAIMode {
+                    Button {
+                        session.activateInlineAIHelper()
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .padding(5)
+                    }
+                    .buttonStyle(.plain)
+                    .help("用自然语言生成命令 (⌘K 或输入 #)")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.black.opacity(0.32))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(
+                        session.isInputAIMode
+                            ? Color.blue.opacity(0.65)
+                            : (isFocusedPane ? Color.white.opacity(0.22) : Color.white.opacity(0.08)),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.22))
+    }
+
+    private func abbreviateHome(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        if path.hasPrefix(home) {
+            let suffix = path.dropFirst(home.count)
+            return suffix.isEmpty ? "~" : "~" + suffix
+        }
+        return path
+    }
+}
+
+private struct CommandEditorRepresentable: NSViewRepresentable {
+    @Binding var text: String
+    let isFocusedPane: Bool
+    let onFocused: () -> Void
+    let onSubmit: () -> Void
+    let onHistoryUp: () -> Void
+    let onHistoryDown: () -> Void
+    let onTabComplete: () -> Void
+    let onCtrlC: () -> Void
+    let onPassthroughKey: (String) -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.drawsBackground = false
+
+        let textView = CommandEditorNSTextView()
+        textView.delegate = context.coordinator
+        textView.coordinator = context.coordinator
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.font = NSFont(name: "SFMono-Regular", size: 13.5)
+            ?? NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        textView.textColor = NSColor(red: 0.92, green: 0.95, blue: 0.98, alpha: 1.0)
+        textView.insertionPointColor = NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: 1.0)
+        textView.textContainerInset = NSSize(width: 0, height: 2)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = text
+
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? CommandEditorNSTextView else { return }
+        if textView.string != text && !textView.hasMarkedText() {
+            textView.string = text
+            textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        }
+        if isFocusedPane && textView.window?.firstResponder !== textView {
+            DispatchQueue.main.async {
+                if textView.window?.firstResponder !== textView {
+                    textView.window?.makeFirstResponder(textView)
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: CommandEditorRepresentable
+
+        init(_ parent: CommandEditorRepresentable) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            parent.text = tv.string
+        }
+
+        func textDidBeginEditing(_ notification: Notification) {
+            parent.onFocused()
+        }
+    }
+}
+
+private final class CommandEditorNSTextView: NSTextView {
+    weak var coordinator: CommandEditorRepresentable.Coordinator?
+
+    override var intrinsicContentSize: NSSize {
+        guard let layoutManager, let textContainer else {
+            return super.intrinsicContentSize
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        return NSSize(width: NSView.noIntrinsicMetric, height: max(22, ceil(used.height) + 4))
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        invalidateIntrinsicContentSize()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        coordinator?.parent.onFocused()
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        // Don't intercept keys while IME composition is active (e.g., choosing Chinese characters with Enter/Space/Arrows)
+        if hasMarkedText() {
+            super.keyDown(with: event)
+            return
+        }
+
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if flags == .control, let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "c" {
+            coordinator?.parent.onCtrlC()
+            return
+        }
+
+        if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+            if flags.contains(.shift) || flags.contains(.option) {
+                insertNewline(nil)
+            } else {
+                coordinator?.parent.onSubmit()
+            }
+            return
+        }
+
+        if event.keyCode == 48 && flags.isEmpty { // Tab
+            coordinator?.parent.onTabComplete()
+            return
+        }
+
+        if event.keyCode == 126 && flags.isEmpty { // Up arrow
+            if isCursorOnFirstLine() {
+                coordinator?.parent.onHistoryUp()
+                return
+            }
+        }
+
+        if event.keyCode == 125 && flags.isEmpty { // Down arrow
+            if isCursorOnLastLine() {
+                coordinator?.parent.onHistoryDown()
+                return
+            }
+        }
+
+        if flags.isEmpty, let chars = event.characters, !chars.isEmpty {
+            if coordinator?.parent.onPassthroughKey(chars) == true {
+                return
+            }
+        }
+
+        super.keyDown(with: event)
+    }
+
+    private func isCursorOnFirstLine() -> Bool {
+        let loc = selectedRange().location
+        let prefix = (string as NSString).substring(to: min(loc, string.utf16.count))
+        return !prefix.contains("\n")
+    }
+
+    private func isCursorOnLastLine() -> Bool {
+        let loc = selectedRange().location
+        let suffix = (string as NSString).substring(from: min(loc, string.utf16.count))
+        return !suffix.contains("\n")
+    }
+}

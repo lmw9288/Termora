@@ -7,6 +7,7 @@ public struct CommandBlock: Identifiable, Codable, Sendable, Equatable {
     public var command: String
     public var cwd: String
     public var output: String
+    public var styledLines: [[ANSISegment]]
     public var exitCode: Int32?
     public let startedAt: Date
     public var finishedAt: Date?
@@ -18,6 +19,7 @@ public struct CommandBlock: Identifiable, Codable, Sendable, Equatable {
         command: String,
         cwd: String,
         output: String = "",
+        styledLines: [[ANSISegment]] = [],
         exitCode: Int32? = nil,
         startedAt: Date = Date(),
         finishedAt: Date? = nil,
@@ -28,6 +30,7 @@ public struct CommandBlock: Identifiable, Codable, Sendable, Equatable {
         self.command = command
         self.cwd = cwd
         self.output = output
+        self.styledLines = styledLines
         self.exitCode = exitCode
         self.startedAt = startedAt
         self.finishedAt = finishedAt
@@ -58,6 +61,8 @@ public final class BlockStore {
 
     private var pendingCommandLine: String?
     private var activeBlockIndex: Int?
+    private var activeLineBuffer: ANSILineBuffer?
+    private var activeBlockHasANSIBytes: Bool = false
     private let maxOutputCharsPerBlock: Int
     private let maxStoredBlocks: Int
 
@@ -81,11 +86,8 @@ public final class BlockStore {
             switch event {
             case .promptStart:
                 isPromptActive = true
-                // Ensure any dangling running block is closed gracefully if D was missed
                 if let idx = activeBlockIndex, blocks.indices.contains(idx), blocks[idx].isRunning {
-                    blocks[idx].isRunning = false
-                    blocks[idx].finishedAt = timestamp
-                    activeBlockIndex = nil
+                    finalizeBlock(at: idx, exitCode: nil, timestamp: timestamp)
                 }
 
             case .commandInputStart:
@@ -111,12 +113,35 @@ public final class BlockStore {
                     blocks.removeFirst(overflow)
                 }
                 activeBlockIndex = blocks.count - 1
+                activeLineBuffer = ANSILineBuffer()
+                activeBlockHasANSIBytes = false
+
+            case .ansiOutputBytes(let data):
+                guard !isAlternateScreenActive,
+                      let idx = activeBlockIndex,
+                      blocks.indices.contains(idx),
+                      blocks[idx].isRunning else {
+                    continue
+                }
+                activeBlockHasANSIBytes = true
+                activeLineBuffer?.append(data)
+                if let buf = activeLineBuffer {
+                    blocks[idx].styledLines = buf.allSegments()
+                    let plain = buf.plainText()
+                    if plain.count <= maxOutputCharsPerBlock {
+                        blocks[idx].output = plain
+                    } else {
+                        blocks[idx].output = String(plain.prefix(maxOutputCharsPerBlock))
+                        blocks[idx].isOutputTruncated = true
+                    }
+                }
 
             case .outputText(let text):
                 guard !isAlternateScreenActive,
                       let idx = activeBlockIndex,
                       blocks.indices.contains(idx),
-                      blocks[idx].isRunning else {
+                      blocks[idx].isRunning,
+                      !activeBlockHasANSIBytes else {
                     continue
                 }
                 appendOutput(text, toBlockAt: idx)
@@ -125,11 +150,7 @@ public final class BlockStore {
                 guard let idx = activeBlockIndex, blocks.indices.contains(idx) else {
                     continue
                 }
-                blocks[idx].exitCode = exitCode
-                blocks[idx].isRunning = false
-                blocks[idx].finishedAt = timestamp
-                blocks[idx].output = trimTrailingNewlines(blocks[idx].output)
-                activeBlockIndex = nil
+                finalizeBlock(at: idx, exitCode: exitCode, timestamp: timestamp)
 
             case .workingDirectoryChanged(let path):
                 currentDirectory = path
@@ -143,7 +164,23 @@ public final class BlockStore {
     public func clear() {
         blocks.removeAll()
         activeBlockIndex = nil
+        activeLineBuffer = nil
         pendingCommandLine = nil
+    }
+
+    private func finalizeBlock(at idx: Int, exitCode: Int32?, timestamp: Date) {
+        if let buf = activeLineBuffer, activeBlockHasANSIBytes {
+            blocks[idx].styledLines = buf.allSegments()
+            blocks[idx].output = trimTrailingNewlines(buf.plainText())
+        } else {
+            blocks[idx].output = trimTrailingNewlines(blocks[idx].output)
+        }
+        blocks[idx].exitCode = exitCode
+        blocks[idx].isRunning = false
+        blocks[idx].finishedAt = timestamp
+        activeBlockIndex = nil
+        activeLineBuffer = nil
+        activeBlockHasANSIBytes = false
     }
 
     private func appendOutput(_ text: String, toBlockAt idx: Int) {

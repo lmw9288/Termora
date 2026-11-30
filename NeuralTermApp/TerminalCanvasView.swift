@@ -5,29 +5,39 @@ import SwiftUI
 
 struct TerminalCanvasRepresentable: NSViewRepresentable {
     let session: TerminalSessionController
+    let isFocusedPane: Bool
+    let onFocused: () -> Void
 
     func makeNSView(context: Context) -> TerminalCanvasNSView {
-        let view = TerminalCanvasNSView(session: session)
-        return view
+        TerminalCanvasNSView(session: session, onFocused: onFocused)
     }
 
     func updateNSView(_ nsView: TerminalCanvasNSView, context: Context) {
         _ = session.renderRevision
-        nsView.needsDisplay = true
+        nsView.onFocused = onFocused
+        nsView.scheduleCoalescedRedraw()
+        if isFocusedPane && nsView.window?.firstResponder !== nsView && session.shouldShowRawTerminal {
+            nsView.window?.makeFirstResponder(nsView)
+        }
     }
 }
 
 final class TerminalCanvasNSView: NSView {
     private let session: TerminalSessionController
+    var onFocused: () -> Void
 
     private let baseFont: NSFont
     private let boldFont: NSFont
     private let italicFont: NSFont
     private let cellWidth: CGFloat
     private let cellHeight: CGFloat
-    private let baselineOffset: CGFloat
-    private let paddingX: CGFloat = 12
+    private let paddingX: CGFloat = 14
     private let paddingY: CGFloat = 10
+
+    // Coalesced 60fps frame pacing
+    private var redrawPending = false
+    private var lastDrawTime: CFAbsoluteTime = 0
+    private var scrollAccumulator: CGFloat = 0
 
     // IME marked text state
     private var markedTextStorage = NSMutableAttributedString()
@@ -35,12 +45,14 @@ final class TerminalCanvasNSView: NSView {
     private var markedRangeStorage = NSRange(location: NSNotFound, length: 0)
     private var handledByIME = false
 
-    // Mouse selection state (in snapshot visible coordinates)
+    // Mouse selection state
     private var selectionAnchor: GridPosition?
     private var selectionEnd: GridPosition?
 
-    init(session: TerminalSessionController) {
+    init(session: TerminalSessionController, onFocused: @escaping () -> Void) {
         self.session = session
+        self.onFocused = onFocused
+
         let fontSize: CGFloat = 13.5
         let mono = NSFont(name: "SFMono-Regular", size: fontSize)
             ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
@@ -61,7 +73,6 @@ final class TerminalCanvasNSView: NSView {
         let descender = CTFontGetDescent(ctFont)
         let leading = CTFontGetLeading(ctFont)
         self.cellHeight = ceil(ascender + descender + leading) + 3
-        self.baselineOffset = ceil(descender + leading * 0.5) + 1.5
 
         super.init(frame: .zero)
         wantsLayer = true
@@ -77,7 +88,6 @@ final class TerminalCanvasNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.makeFirstResponder(self)
         let grid = computeGridSize()
         session.startIfNeeded(cols: grid.cols, rows: grid.rows)
     }
@@ -93,6 +103,23 @@ final class TerminalCanvasNSView: NSView {
         )
     }
 
+    func scheduleCoalescedRedraw() {
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastDrawTime >= 0.016 {
+            lastDrawTime = now
+            needsDisplay = true
+            return
+        }
+        guard !redrawPending else { return }
+        redrawPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+            guard let self else { return }
+            self.redrawPending = false
+            self.lastDrawTime = CFAbsoluteTimeGetCurrent()
+            self.needsDisplay = true
+        }
+    }
+
     private func computeGridSize() -> (cols: Int, rows: Int) {
         let usableW = max(120, bounds.width - paddingX * 2)
         let usableH = max(80, bounds.height - paddingY * 2)
@@ -101,20 +128,19 @@ final class TerminalCanvasNSView: NSView {
         return (cols, rows)
     }
 
-    // MARK: - Drawing
+    // MARK: - Run-Batched Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // Background
-        let bgRGBA = TerminalColor.defaultBackground.resolveRGBA(isForeground: false)
-        ctx.setFillColor(NSColor(red: bgRGBA.r, green: bgRGBA.g, blue: bgRGBA.b, alpha: 1).cgColor)
+        // Transparent/translucent dark backdrop so Ghostty-style window vibrancy shines through
+        ctx.setFillColor(NSColor(red: 0.055, green: 0.07, blue: 0.095, alpha: 0.86).cgColor)
         ctx.fill(bounds)
 
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         let isFocused = (window?.firstResponder === self)
 
-        // 1. Cell backgrounds & selection highlights
+        // 1. Cell backgrounds & selection highlights (coalesced contiguous runs)
         for (r, rowCells) in snap.visibleRows.enumerated() {
             let y = paddingY + CGFloat(r) * cellHeight
             for (c, cell) in rowCells.enumerated() {
@@ -127,8 +153,7 @@ final class TerminalCanvasNSView: NSView {
                     height: cellHeight
                 )
 
-                let isSelected = isCellSelected(row: r, col: c)
-                if isSelected {
+                if isCellSelected(row: r, col: c) {
                     ctx.setFillColor(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.45).cgColor)
                     ctx.fill(rect)
                 } else {
@@ -143,69 +168,28 @@ final class TerminalCanvasNSView: NSView {
             }
         }
 
-        // 2. Cursor (only when not scrolled up)
+        // 2. Cursor
         if snap.scrollOffset == 0 && snap.cursorVisible {
             let cx = paddingX + CGFloat(snap.cursor.col) * cellWidth
             let cy = paddingY + CGFloat(snap.cursor.row) * cellHeight
             let cursorRect = CGRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
-            ctx.setFillColor(NSColor(red: 0.35, green: 0.65, blue: 1.0, alpha: isFocused ? 0.75 : 0.25).cgColor)
+            ctx.setFillColor(NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: isFocused ? 0.78 : 0.25).cgColor)
             if isFocused {
                 ctx.fill(cursorRect)
             } else {
-                ctx.setStrokeColor(NSColor(red: 0.35, green: 0.65, blue: 1.0, alpha: 0.7).cgColor)
+                ctx.setStrokeColor(NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: 0.75).cgColor)
                 ctx.setLineWidth(1.2)
                 ctx.stroke(cursorRect.insetBy(dx: 0.6, dy: 0.6))
             }
         }
 
-        // 3. Text glyphs
+        // 3. Row-batched text runs (avoids 3000+ individual NSString.draw calls)
         for (r, rowCells) in snap.visibleRows.enumerated() {
             let yTop = paddingY + CGFloat(r) * cellHeight
-            let baselineY = yTop + cellHeight - baselineOffset
-
-            for (c, cell) in rowCells.enumerated() {
-                if cell.width == 0 { continue }
-                if cell.character == " " && !cell.attributes.contains(.underline) && !cell.attributes.contains(.strikethrough) {
-                    continue
-                }
-
-                let isInverse = cell.attributes.contains(.inverse)
-                let effectiveFG = isInverse ? cell.bg : cell.fg
-                var rgba = effectiveFG.resolveRGBA(isForeground: !isInverse)
-                if cell.attributes.contains(.dim) {
-                    rgba = TerminalColor.RGBA(r: rgba.r, g: rgba.g, blue: rgba.b, alpha: 0.55)
-                }
-
-                let nsColor = NSColor(red: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a)
-                let font = fontFor(cell.attributes)
-                let x = paddingX + CGFloat(c) * cellWidth
-
-                if cell.character != " " {
-                    var attrs: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: nsColor
-                    ]
-                    if cell.attributes.contains(.underline) {
-                        attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    }
-                    if cell.attributes.contains(.strikethrough) {
-                        attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                    }
-                    let str = String(cell.character) as NSString
-                    str.draw(at: NSPoint(x: x, y: yTop + 1), withAttributes: attrs)
-                } else {
-                    if cell.attributes.contains(.underline) {
-                        ctx.setStrokeColor(nsColor.cgColor)
-                        ctx.setLineWidth(1)
-                        ctx.move(to: CGPoint(x: x, y: baselineY + 2))
-                        ctx.addLine(to: CGPoint(x: x + cellWidth, y: baselineY + 2))
-                        ctx.strokePath()
-                    }
-                }
-            }
+            drawRowRuns(rowCells, atY: yTop)
         }
 
-        // 4. IME Marked Text (Preedit overlay)
+        // 4. IME Marked Text overlay
         if markedTextStorage.length > 0 {
             let cx = paddingX + CGFloat(snap.cursor.col) * cellWidth
             let cy = paddingY + CGFloat(snap.cursor.row) * cellHeight
@@ -220,15 +204,77 @@ final class TerminalCanvasNSView: NSView {
         }
     }
 
+    private func drawRowRuns(_ rowCells: [TerminalCell], atY yTop: CGFloat) {
+        var c = 0
+        while c < rowCells.count {
+            let cell = rowCells[c]
+            if cell.width == 0 || (cell.character == " " && !cell.attributes.contains(.underline) && !cell.attributes.contains(.strikethrough)) {
+                c += 1
+                continue
+            }
+
+            // Wide characters (CJK/Emoji) draw individually at their exact cell column so grid alignment stays pixel-locked
+            if cell.width == 2 {
+                let attrs = attributesDict(for: cell)
+                (String(cell.character) as NSString).draw(at: NSPoint(x: paddingX + CGFloat(c) * cellWidth, y: yTop + 1), withAttributes: attrs)
+                c += 1
+                continue
+            }
+
+            // Batch contiguous ASCII / width-1 cells sharing identical styling into one NSAttributedString draw
+            let startCol = c
+            var runText = String(cell.character)
+            let refFG = cell.fg
+            let refBG = cell.bg
+            let refAttrs = cell.attributes
+            c += 1
+            while c < rowCells.count {
+                let next = rowCells[c]
+                if next.width == 1 && next.fg == refFG && next.bg == refBG && next.attributes == refAttrs && (next.character != " " || refAttrs.contains(.underline) || refAttrs.contains(.strikethrough)) {
+                    runText.append(next.character)
+                    c += 1
+                } else {
+                    break
+                }
+            }
+
+            let attrs = attributesDict(for: cell)
+            let x = paddingX + CGFloat(startCol) * cellWidth
+            (runText as NSString).draw(at: NSPoint(x: x, y: yTop + 1), withAttributes: attrs)
+        }
+    }
+
+    private func attributesDict(for cell: TerminalCell) -> [NSAttributedString.Key: Any] {
+        let isInverse = cell.attributes.contains(.inverse)
+        let effectiveFG = isInverse ? cell.bg : cell.fg
+        var rgba = effectiveFG.resolveRGBA(isForeground: !isInverse)
+        if cell.attributes.contains(.dim) {
+            rgba = TerminalColor.RGBA(r: rgba.r, g: rgba.g, b: rgba.b, a: 0.55)
+        }
+        let nsColor = NSColor(red: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a)
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: fontFor(cell.attributes),
+            .foregroundColor: nsColor
+        ]
+        if cell.attributes.contains(.underline) {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if cell.attributes.contains(.strikethrough) {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        return attrs
+    }
+
     private func fontFor(_ attributes: CellAttributes) -> NSFont {
         if attributes.contains(.bold) { return boldFont }
         if attributes.contains(.italic) { return italicFont }
         return baseFont
     }
 
-    // MARK: - Mouse & Scroll
+    // MARK: - Mouse & Smooth Scroll
 
     override func mouseDown(with event: NSEvent) {
+        onFocused()
         window?.makeFirstResponder(self)
         let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
         selectionAnchor = pos
@@ -242,9 +288,19 @@ final class TerminalCanvasNSView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let delta = Int(round(event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 8.0 : 1.0)))
-        if delta != 0 {
-            session.scrollBy(lines: delta)
+        if event.hasPreciseScrollingDeltas {
+            scrollAccumulator += event.scrollingDeltaY
+            let threshold = max(6.0, cellHeight * 0.65)
+            let lines = Int(scrollAccumulator / threshold)
+            if lines != 0 {
+                scrollAccumulator -= CGFloat(lines) * threshold
+                session.scrollBy(lines: lines)
+            }
+        } else {
+            let delta = Int(round(event.scrollingDeltaY))
+            if delta != 0 {
+                session.scrollBy(lines: delta)
+            }
         }
     }
 
@@ -306,7 +362,7 @@ final class TerminalCanvasNSView: NSView {
         }
     }
 
-    // MARK: - Keyboard & NSTextInputClient
+    // MARK: - Keyboard
 
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -316,10 +372,9 @@ final class TerminalCanvasNSView: NSView {
             return
         }
 
-        // Handle Ctrl + key directly
         if flags.contains(.control), let chars = event.charactersIgnoringModifiers?.lowercased(), let scalar = chars.unicodeScalars.first {
             let value = scalar.value
-            if value >= 0x61 && value <= 0x7A { // a-z -> 0x01..0x1A
+            if value >= 0x61 && value <= 0x7A {
                 let ctrlByte = UnicodeScalar(value - 0x60)!
                 session.sendInput(String(ctrlByte))
                 return
@@ -330,13 +385,11 @@ final class TerminalCanvasNSView: NSView {
             if chars == " " { session.sendInput("\u{00}"); return }
         }
 
-        // Special navigation keys
         if let special = encodeSpecialKey(event) {
             session.sendInput(special)
             return
         }
 
-        // Option as Meta/Esc
         if flags.contains(.option), let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
             session.sendInput("\u{1B}\(chars)")
             return
@@ -367,20 +420,19 @@ final class TerminalCanvasNSView: NSView {
     private func encodeSpecialKey(_ event: NSEvent) -> String? {
         let appCursor = session.emulator.isApplicationCursorKeys
         switch event.keyCode {
-        case 36, 76: return "\r" // Return / Enter
-        case 48: // Tab / Shift-Tab
-            return event.modifierFlags.contains(.shift) ? "\u{1B}[Z" : "\t"
-        case 51: return "\u{7F}" // Backspace
-        case 53: return "\u{1B}" // Escape
-        case 126: return appCursor ? "\u{1B}OA" : "\u{1B}[A" // Up
-        case 125: return appCursor ? "\u{1B}OB" : "\u{1B}[B" // Down
-        case 124: return appCursor ? "\u{1B}OC" : "\u{1B}[C" // Right
-        case 123: return appCursor ? "\u{1B}OD" : "\u{1B}[D" // Left
-        case 115: return "\u{1B}[H" // Home
-        case 119: return "\u{1B}[F" // End
-        case 116: return "\u{1B}[5~" // Page Up
-        case 121: return "\u{1B}[6~" // Page Down
-        case 117: return "\u{1B}[3~" // Forward Delete
+        case 36, 76: return "\r"
+        case 48: return event.modifierFlags.contains(.shift) ? "\u{1B}[Z" : "\t"
+        case 51: return "\u{7F}"
+        case 53: return "\u{1B}"
+        case 126: return appCursor ? "\u{1B}OA" : "\u{1B}[A"
+        case 125: return appCursor ? "\u{1B}OB" : "\u{1B}[B"
+        case 124: return appCursor ? "\u{1B}OC" : "\u{1B}[C"
+        case 123: return appCursor ? "\u{1B}OD" : "\u{1B}[D"
+        case 115: return "\u{1B}[H"
+        case 119: return "\u{1B}[F"
+        case 116: return "\u{1B}[5~"
+        case 121: return "\u{1B}[6~"
+        case 117: return "\u{1B}[3~"
         default: return nil
         }
     }
@@ -428,14 +480,8 @@ final class TerminalCanvasNSView: NSView {
     func selectedRange() -> NSRange { selectedRangeStorage }
     func markedRange() -> NSRange { markedRangeStorage }
     func hasMarkedText() -> Bool { markedTextStorage.length > 0 }
-
-    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
-        nil
-    }
-
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
-        [.underlineStyle, .foregroundColor]
-    }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [.underlineStyle, .foregroundColor] }
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
@@ -453,9 +499,3 @@ final class TerminalCanvasNSView: NSView {
 }
 
 extension TerminalCanvasNSView: @MainActor NSTextInputClient {}
-
-private extension TerminalColor.RGBA {
-    init(r: Double, g: Double, blue: Double, alpha: Double) {
-        self.init(r: r, g: g, b: blue, a: alpha)
-    }
-}

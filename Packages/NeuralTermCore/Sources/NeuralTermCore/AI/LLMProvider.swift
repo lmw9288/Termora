@@ -3,17 +3,20 @@ import Foundation
 /// Structured context snapshot assembled from recent CommandBlocks for AI prompts.
 public struct TerminalAIContext: Sendable, Equatable {
     public let currentDirectory: String
+    public let gitStatus: GitRepoStatus?
     public let recentBlocks: [CommandBlock]
     public let targetBlock: CommandBlock?
     public let redactionCount: Int
 
     public init(
         currentDirectory: String,
+        gitStatus: GitRepoStatus? = nil,
         recentBlocks: [CommandBlock],
         targetBlock: CommandBlock? = nil,
         redactionCount: Int = 0
     ) {
         self.currentDirectory = currentDirectory
+        self.gitStatus = gitStatus
         self.recentBlocks = recentBlocks
         self.targetBlock = targetBlock
         self.redactionCount = redactionCount
@@ -32,6 +35,7 @@ public struct ContextBuilder: Sendable {
 
     public func build(
         currentDirectory: String,
+        gitStatus: GitRepoStatus? = nil,
         blocks: [CommandBlock],
         targetBlock: CommandBlock? = nil,
         recentLimit: Int = 5
@@ -55,6 +59,7 @@ public struct ContextBuilder: Sendable {
 
         return TerminalAIContext(
             currentDirectory: currentDirectory,
+            gitStatus: gitStatus,
             recentBlocks: recent,
             targetBlock: sanitizedTarget,
             redactionCount: totalRedactions

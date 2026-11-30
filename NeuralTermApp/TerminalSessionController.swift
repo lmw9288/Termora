@@ -83,10 +83,19 @@ public final class AISettingsModel {
 
 @MainActor
 @Observable
-final class TerminalSessionController {
+final class BlockDiagnosisState {
+    var text: String = ""
+    var isLoading: Bool = false
+    var errorMessage: String?
+    var redactionCount: Int = 0
+}
+
+@MainActor
+@Observable
+final class TerminalSessionController: Identifiable {
     let id = UUID()
     let emulator = TerminalEmulator(cols: 100, rows: 32)
-    let blockStore = BlockStore()
+    let blockStore: BlockStore
     let settings: AISettingsModel
 
     var title: String = "NeuralTerm"
@@ -95,27 +104,39 @@ final class TerminalSessionController {
     var isRunning: Bool = false
     var lastExitCode: Int32?
 
-    // AI Command Bar (Cmd+K)
-    var isCommandBarOpen: Bool = false
-    var aiPromptText: String = ""
-    var generatedCommand: String = ""
-    var isGeneratingCommand: Bool = false
-    var aiErrorMessage: String?
+    /// Toggle between Warp-style Block feed + modern Input Editor and Classic raw PTY canvas.
+    var isClassicRawMode: Bool = false
+    var gitStatus: GitRepoStatus?
+
+    // Modern Bottom Input Editor State
+    var inputText: String = ""
+    var commandHistory: [String] = []
+    var historyCursor: Int?
+    var draftBeforeHistory: String = ""
+    var completionSuggestions: [String] = []
+
+    // Inline # AI generation state (inside Input Editor)
+    var isGeneratingInlineAI: Bool = false
+    var inlineAIError: String?
     var lastRedactionCount: Int = 0
 
-    // AI Error Diagnosis
-    var diagnosingBlock: CommandBlock?
-    var diagnosisOutput: String = ""
-    var isDiagnosing: Bool = false
+    // Per-Block Inline Diagnosis
+    var diagnoses: [UUID: BlockDiagnosisState] = [:]
 
     private let pty = PTYSession()
     private let scanner = SemanticStreamScanner()
     private let contextBuilder = ContextBuilder()
+    private let initialDirectory: String
     private var aiTask: Task<Void, Never>?
+    private var gitRefreshTask: Task<Void, Never>?
     private var hasStarted = false
 
-    init(settings: AISettingsModel) {
+    init(settings: AISettingsModel, initialDirectory: String = NSHomeDirectory()) {
         self.settings = settings
+        self.initialDirectory = initialDirectory
+        self.blockStore = BlockStore(initialDirectory: initialDirectory)
+        self.commandHistory = ShellEnvironmentHelper.loadZshHistory(limit: 200)
+
         emulator.onReply = { [weak pty] reply in
             pty?.write(reply)
         }
@@ -126,17 +147,38 @@ final class TerminalSessionController {
         }
     }
 
+    var shouldShowRawTerminal: Bool {
+        isClassicRawMode || blockStore.isAlternateScreenActive
+    }
+
+    var isCommandCurrentlyExecuting: Bool {
+        blockStore.activeBlock?.isRunning == true
+    }
+
+    var isInputAIMode: Bool {
+        inputText.trimmingCharacters(in: .whitespaces).hasPrefix("#")
+    }
+
     func startIfNeeded(cols: Int = 100, rows: Int = 32) {
         guard !hasStarted else { return }
         hasStarted = true
         launchShell(cols: cols, rows: rows)
+        refreshGitStatus()
     }
 
     func restartShell(cols: Int = 100, rows: Int = 32) {
         pty.terminate()
         blockStore.clear()
+        diagnoses.removeAll()
         scrollOffset = 0
         launchShell(cols: cols, rows: rows)
+        refreshGitStatus()
+    }
+
+    func shutdown() {
+        aiTask?.cancel()
+        gitRefreshTask?.cancel()
+        pty.terminate()
     }
 
     private func launchShell(cols: Int, rows: Int) {
@@ -145,6 +187,7 @@ final class TerminalSessionController {
             isRunning = true
             lastExitCode = nil
             try pty.start(
+                workingDirectory: initialDirectory,
                 cols: UInt16(clamping: cols),
                 rows: UInt16(clamping: rows),
                 onOutput: { [weak self] data in
@@ -154,7 +197,12 @@ final class TerminalSessionController {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         if !events.isEmpty {
+                            let prevDir = self.blockStore.currentDirectory
+                            let wasRunning = self.isCommandCurrentlyExecuting
                             self.blockStore.apply(events)
+                            if self.blockStore.currentDirectory != prevDir || (wasRunning && !self.isCommandCurrentlyExecuting) {
+                                self.refreshGitStatus()
+                            }
                         }
                         self.scrollOffset = 0
                         self.renderRevision &+= 1
@@ -170,7 +218,7 @@ final class TerminalSessionController {
             )
         } catch {
             isRunning = false
-            aiErrorMessage = error.localizedDescription
+            inlineAIError = error.localizedDescription
         }
     }
 
@@ -188,6 +236,10 @@ final class TerminalSessionController {
     func sendInput(_ string: String) {
         scrollOffset = 0
         pty.write(string)
+    }
+
+    func sendInterrupt() {
+        pty.write("\u{03}")
     }
 
     func sendPaste(_ text: String) {
@@ -212,91 +264,177 @@ final class TerminalSessionController {
         }
     }
 
-    // MARK: - AI Flows
+    // MARK: - Modern Input Editor Actions
 
-    func toggleCommandBar() {
-        isCommandBarOpen.toggle()
-        aiErrorMessage = nil
+    func submitInputEditor() {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            sendInput("\r")
+            return
+        }
+
+        inlineAIError = nil
+        completionSuggestions.removeAll()
+
+        if trimmed.hasPrefix("#") {
+            let nlPrompt = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if !nlPrompt.isEmpty {
+                generateInlineCommand(from: nlPrompt)
+            }
+            return
+        }
+
+        executeShellCommand(inputText)
+        inputText = ""
+        historyCursor = nil
+        draftBeforeHistory = ""
     }
 
-    func generateCommand() {
-        let prompt = aiPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
+    func executeShellCommand(_ rawCommand: String) {
+        let cmd = rawCommand.trimmingCharacters(in: .newlines)
+        guard !cmd.isEmpty else { return }
+        if cmd == "clear" {
+            blockStore.clear()
+        }
+        if commandHistory.last != cmd {
+            commandHistory.append(cmd)
+        }
+        sendInput("\(cmd)\r")
+    }
+
+    func navigateHistory(up: Bool) {
+        guard !commandHistory.isEmpty else { return }
+        if up {
+            if let cursor = historyCursor {
+                if cursor > 0 {
+                    historyCursor = cursor - 1
+                    inputText = commandHistory[cursor - 1]
+                }
+            } else {
+                draftBeforeHistory = inputText
+                historyCursor = commandHistory.count - 1
+                inputText = commandHistory[commandHistory.count - 1]
+            }
+        } else {
+            guard let cursor = historyCursor else { return }
+            if cursor + 1 < commandHistory.count {
+                historyCursor = cursor + 1
+                inputText = commandHistory[cursor + 1]
+            } else {
+                historyCursor = nil
+                inputText = draftBeforeHistory
+            }
+        }
+    }
+
+    func triggerTabCompletion() {
+        let matches = ShellEnvironmentHelper.completePath(prefix: inputText, cwd: blockStore.currentDirectory)
+        completionSuggestions = matches
+        if matches.count == 1, let only = matches.first {
+            applyCompletion(only)
+            completionSuggestions.removeAll()
+        }
+    }
+
+    func applyCompletion(_ completedToken: String) {
+        var parts = inputText.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        if parts.isEmpty {
+            inputText = completedToken
+        } else {
+            parts[parts.count - 1] = completedToken
+            inputText = parts.joined(separator: " ")
+        }
+        completionSuggestions.removeAll()
+    }
+
+    func activateInlineAIHelper() {
+        if !inputText.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+            inputText = "# " + inputText
+        }
+    }
+
+    // MARK: - AI Flows
+
+    func generateInlineCommand(from prompt: String) {
         guard let provider = settings.makeProvider() else {
-            aiErrorMessage = "无效的 LLM Base URL，请在设置中检查。"
+            inlineAIError = "无效的 LLM Base URL，请点击右上角模型设置检查。"
             return
         }
 
         aiTask?.cancel()
-        generatedCommand = ""
-        aiErrorMessage = nil
-        isGeneratingCommand = true
+        isGeneratingInlineAI = true
+        inlineAIError = nil
 
         let context = contextBuilder.build(
             currentDirectory: blockStore.currentDirectory,
+            gitStatus: gitStatus,
             blocks: blockStore.blocks
         )
         lastRedactionCount = context.redactionCount
 
         aiTask = Task { [weak self] in
             guard let self else { return }
+            var accumulated = ""
             do {
                 for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
                     if case .delta(let text) = chunk {
-                        self.generatedCommand += text
+                        accumulated += text
+                        self.inputText = Self.stripCodeFences(accumulated)
                     }
                 }
-                self.generatedCommand = Self.stripCodeFences(self.generatedCommand)
+                let finalCmd = Self.stripCodeFences(accumulated)
+                if !finalCmd.isEmpty {
+                    self.inputText = finalCmd
+                }
             } catch is CancellationError {
                 // ignore
             } catch {
-                self.aiErrorMessage = error.localizedDescription
+                self.inlineAIError = error.localizedDescription
             }
-            self.isGeneratingCommand = false
+            self.isGeneratingInlineAI = false
         }
-    }
-
-    func insertGeneratedCommandIntoTerminal(execute: Bool = false) {
-        let cmd = Self.stripCodeFences(generatedCommand).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else { return }
-        sendInput(execute ? "\(cmd)\r" : cmd)
-        isCommandBarOpen = false
     }
 
     func diagnose(block: CommandBlock) {
         guard let provider = settings.makeProvider() else {
-            aiErrorMessage = "无效的 LLM Base URL，请在设置中检查。"
+            let state = BlockDiagnosisState()
+            state.errorMessage = "无效的 LLM Base URL，请在设置中检查。"
+            diagnoses[block.id] = state
             return
         }
 
         aiTask?.cancel()
-        diagnosingBlock = block
-        diagnosisOutput = ""
-        aiErrorMessage = nil
-        isDiagnosing = true
+        let state = BlockDiagnosisState()
+        state.isLoading = true
+        diagnoses[block.id] = state
 
         let context = contextBuilder.build(
             currentDirectory: block.cwd,
+            gitStatus: gitStatus,
             blocks: blockStore.blocks,
             targetBlock: block
         )
-        lastRedactionCount = context.redactionCount
+        state.redactionCount = context.redactionCount
 
         aiTask = Task { [weak self] in
             guard let self else { return }
             do {
                 for try await chunk in provider.streamDiagnosis(block: block, context: context) {
                     if case .delta(let text) = chunk {
-                        self.diagnosisOutput += text
+                        state.text += text
                     }
                 }
             } catch is CancellationError {
                 // ignore
             } catch {
-                self.aiErrorMessage = error.localizedDescription
+                state.errorMessage = error.localizedDescription
             }
-            self.isDiagnosing = false
+            state.isLoading = false
         }
+    }
+
+    func dismissDiagnosis(for blockID: UUID) {
+        diagnoses.removeValue(forKey: blockID)
     }
 
     func extractFirstCodeBlock(from markdown: String) -> String? {
@@ -317,6 +455,16 @@ final class TerminalSessionController {
             }
         }
         return nil
+    }
+
+    private func refreshGitStatus() {
+        let cwd = blockStore.currentDirectory
+        gitRefreshTask?.cancel()
+        gitRefreshTask = Task { [weak self] in
+            let status = await ShellEnvironmentHelper.inspectGitStatus(in: cwd)
+            guard !Task.isCancelled else { return }
+            self?.gitStatus = status
+        }
     }
 
     private static func stripCodeFences(_ raw: String) -> String {
