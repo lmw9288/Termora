@@ -19,6 +19,7 @@ public struct OpenAICompatibleConfig: Sendable, Equatable {
 public enum LLMProviderError: Error, LocalizedError {
     case invalidEndpoint
     case httpError(statusCode: Int, message: String)
+    case emptyResponse
 
     public var errorDescription: String? {
         switch self {
@@ -26,12 +27,15 @@ public enum LLMProviderError: Error, LocalizedError {
             return "Invalid LLM endpoint URL."
         case .httpError(let code, let message):
             return "LLM request failed (\(code)): \(message)"
+        case .emptyResponse:
+            return "模型响应为空，请检查模型是否可用、Base URL 是否正确或查看 API Key 权限。"
         }
     }
 }
 
 /// Zero-dependency streaming client for OpenAI-compatible Chat Completions APIs
-/// (works with OpenAI, Ollama /v1, LM Studio, OpenRouter, DeepSeek, etc.).
+/// (works with OpenAI, Ollama /v1, LM Studio, OpenRouter, DeepSeek, reasoning models,
+/// and gateways that ignore `stream: true` and return plain JSON).
 public struct OpenAICompatibleProvider: LLMProvider {
     public let config: OpenAICompatibleConfig
 
@@ -41,6 +45,51 @@ public struct OpenAICompatibleProvider: LLMProvider {
 
     public init(config: OpenAICompatibleConfig) {
         self.config = config
+    }
+
+    public static func chatCompletionsEndpoint(for baseURL: URL) -> URL {
+        let trimmedPath = baseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmedPath.hasSuffix("chat/completions") {
+            return baseURL
+        }
+        if trimmedPath.isEmpty {
+            return baseURL.appendingPathComponent("v1").appendingPathComponent("chat/completions")
+        }
+        return baseURL.appendingPathComponent("chat/completions")
+    }
+
+    /// Parses either a single SSE JSON payload or a full non-streaming Chat Completions JSON response.
+    public static func extractChunks(from jsonData: Data) -> (thinking: String?, content: String?, errorMessage: String?) {
+        guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+            return (nil, nil, nil)
+        }
+
+        if let err = obj["error"] as? [String: Any], let msg = err["message"] as? String, !msg.isEmpty {
+            return (nil, nil, msg)
+        }
+
+        if let choices = obj["choices"] as? [[String: Any]], let first = choices.first {
+            if let delta = first["delta"] as? [String: Any] {
+                let reasoning = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String)
+                let content = delta["content"] as? String
+                return (reasoning, content, nil)
+            }
+            if let message = first["message"] as? [String: Any] {
+                let reasoning = (message["reasoning_content"] as? String) ?? (message["reasoning"] as? String)
+                let content = message["content"] as? String
+                return (reasoning, content, nil)
+            }
+            if let text = first["text"] as? String {
+                return (nil, text, nil)
+            }
+        }
+
+        // Native Ollama /api/chat fallback
+        if let message = obj["message"] as? [String: Any], let content = message["content"] as? String {
+            return (nil, content, nil)
+        }
+
+        return (nil, nil, nil)
     }
 
     public func streamCommandSuggestion(
@@ -101,10 +150,12 @@ public struct OpenAICompatibleProvider: LLMProvider {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let endpoint = cfg.baseURL.appendingPathComponent("chat/completions")
+                    let endpoint = Self.chatCompletionsEndpoint(for: cfg.baseURL)
                     var request = URLRequest(url: endpoint)
                     request.httpMethod = "POST"
+                    request.timeoutInterval = 60
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
                     if !cfg.apiKey.isEmpty {
                         request.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
                     }
@@ -133,22 +184,58 @@ public struct OpenAICompatibleProvider: LLMProvider {
                         throw LLMProviderError.httpError(statusCode: http.statusCode, message: errorBody)
                     }
 
+                    var emittedAnyContent = false
+                    var nonSSEBuffer = ""
+                    var sawSSE = false
+
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
-                        guard line.hasPrefix("data:") else { continue }
-                        let dataPart = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                        if dataPart == "[DONE]" {
-                            continuation.yield(.completed)
-                            continuation.finish()
-                            return
+                        let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+                        if trimmedLine.isEmpty { continue }
+
+                        if trimmedLine.hasPrefix("data:") {
+                            sawSSE = true
+                            let dataPart = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                            if dataPart == "[DONE]" {
+                                break
+                            }
+                            guard let jsonData = dataPart.data(using: .utf8) else { continue }
+                            let extracted = Self.extractChunks(from: jsonData)
+                            if let apiErr = extracted.errorMessage {
+                                throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
+                            }
+                            if let thinking = extracted.thinking, !thinking.isEmpty {
+                                continuation.yield(.thinking(thinking))
+                            }
+                            if let content = extracted.content, !content.isEmpty {
+                                emittedAnyContent = true
+                                continuation.yield(.delta(content))
+                            }
+                        } else if !sawSSE {
+                            // Some gateways ignore stream=true and return regular JSON across lines
+                            if nonSSEBuffer.count < 262_144 {
+                                nonSSEBuffer.append(line)
+                                nonSSEBuffer.append("\n")
+                            }
                         }
-                        guard let jsonData = dataPart.data(using: .utf8),
-                              let chunk = try? JSONDecoder().decode(ChatCompletionChunk.self, from: jsonData),
-                              let delta = chunk.choices.first?.delta.content,
-                              !delta.isEmpty else {
-                            continue
+                    }
+
+                    if !sawSSE && !nonSSEBuffer.isEmpty, let jsonData = nonSSEBuffer.data(using: .utf8) {
+                        let extracted = Self.extractChunks(from: jsonData)
+                        if let apiErr = extracted.errorMessage {
+                            throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
                         }
-                        continuation.yield(.delta(delta))
+                        if let content = extracted.content, !content.isEmpty {
+                            emittedAnyContent = true
+                            continuation.yield(.delta(content))
+                        } else if let thinking = extracted.thinking, !thinking.isEmpty {
+                            emittedAnyContent = true
+                            continuation.yield(.delta(thinking))
+                        }
+                    }
+
+                    guard emittedAnyContent else {
+                        throw LLMProviderError.emptyResponse
                     }
 
                     continuation.yield(.completed)
@@ -174,14 +261,4 @@ private struct ChatCompletionRequest: Encodable {
     let stream: Bool
     let temperature: Double
     let messages: [Message]
-}
-
-private struct ChatCompletionChunk: Decodable {
-    struct Choice: Decodable {
-        struct Delta: Decodable {
-            let content: String?
-        }
-        let delta: Delta
-    }
-    let choices: [Choice]
 }

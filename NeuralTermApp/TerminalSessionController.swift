@@ -635,14 +635,24 @@ final class TerminalSessionController: Identifiable {
             var accumulated = ""
             do {
                 for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
-                    if case .delta(let text) = chunk {
+                    switch chunk {
+                    case .thinking:
+                        break
+                    case .delta(let text):
                         accumulated += text
-                        self.inputText = Self.stripCodeFences(accumulated)
+                        let cleaned = Self.stripCodeFencesAndThink(accumulated)
+                        if !cleaned.isEmpty {
+                            self.inputText = cleaned
+                        }
+                    case .completed:
+                        break
                     }
                 }
-                let finalCmd = Self.stripCodeFences(accumulated)
+                let finalCmd = Self.stripCodeFencesAndThink(accumulated)
                 if !finalCmd.isEmpty {
                     self.inputText = finalCmd
+                } else {
+                    self.inlineAIError = LLMProviderError.emptyResponse.localizedDescription
                 }
             } catch is CancellationError {
                 // ignore
@@ -687,17 +697,33 @@ final class TerminalSessionController: Identifiable {
         aiTask = Task { [weak self] in
             guard let self else { return }
             var accumulated = ""
+            var thinkingBuffer = ""
             do {
                 for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
-                    if case .delta(let text) = chunk {
+                    switch chunk {
+                    case .thinking(let t):
+                        thinkingBuffer += t
+                        if accumulated.isEmpty {
+                            self.rawGeneratedCommand = "思考中…（\(thinkingBuffer.count) 字）"
+                        }
+                    case .delta(let text):
                         accumulated += text
-                        self.rawGeneratedCommand = Self.stripCodeFences(accumulated)
+                        self.rawGeneratedCommand = Self.stripCodeFencesAndThink(accumulated)
+                    case .completed:
+                        break
                     }
                 }
-                self.rawGeneratedCommand = Self.stripCodeFences(accumulated)
+                let finalCmd = Self.stripCodeFencesAndThink(accumulated)
+                if !finalCmd.isEmpty {
+                    self.rawGeneratedCommand = finalCmd
+                } else {
+                    self.rawGeneratedCommand = ""
+                    self.rawAIError = LLMProviderError.emptyResponse.localizedDescription
+                }
             } catch is CancellationError {
                 // ignore
             } catch {
+                self.rawGeneratedCommand = ""
                 self.rawAIError = error.localizedDescription
             }
             self.isGeneratingRawAI = false
@@ -736,8 +762,18 @@ final class TerminalSessionController: Identifiable {
             guard let self else { return }
             do {
                 for try await chunk in provider.streamDiagnosis(block: block, context: context) {
-                    if case .delta(let text) = chunk {
+                    switch chunk {
+                    case .thinking:
+                        if state.text.isEmpty {
+                            state.text = "思考中…"
+                        }
+                    case .delta(let text):
+                        if state.text == "思考中…" {
+                            state.text = ""
+                        }
                         state.text += text
+                    case .completed:
+                        break
                     }
                 }
             } catch is CancellationError {
@@ -781,6 +817,16 @@ final class TerminalSessionController: Identifiable {
             guard !Task.isCancelled else { return }
             self?.gitStatus = status
         }
+    }
+
+    private static func stripCodeFencesAndThink(_ raw: String) -> String {
+        var s = raw
+        if let endThink = s.range(of: "</think>") {
+            s = String(s[endThink.upperBound...])
+        } else if s.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<think>") {
+            return ""
+        }
+        return stripCodeFences(s)
     }
 
     private static func stripCodeFences(_ raw: String) -> String {
