@@ -6,6 +6,7 @@ public enum AIPreset: String, CaseIterable, Identifiable, Sendable {
     case ollama = "Ollama (本地)"
     case openai = "OpenAI"
     case deepseek = "DeepSeek"
+    case openrouter = "OpenRouter"
     case custom = "自定义兼容接口"
 
     public var id: String { rawValue }
@@ -15,17 +16,28 @@ public enum AIPreset: String, CaseIterable, Identifiable, Sendable {
         case .ollama: return "http://127.0.0.1:11434/v1"
         case .openai: return "https://api.openai.com/v1"
         case .deepseek: return "https://api.deepseek.com/v1"
+        case .openrouter: return "https://openrouter.ai/api/v1"
         case .custom: return "http://127.0.0.1:1234/v1"
         }
     }
 
-    public var defaultModel: String {
+    public var recommendedModels: [String] {
         switch self {
-        case .ollama: return "qwen2.5-coder:7b"
-        case .openai: return "gpt-4o-mini"
-        case .deepseek: return "deepseek-chat"
-        case .custom: return "local-model"
+        case .ollama:
+            return ["qwen2.5-coder:7b", "qwen2.5-coder:14b", "deepseek-r1:8b", "llama3.2:latest"]
+        case .openai:
+            return ["gpt-4o-mini", "gpt-4o", "o3-mini", "gpt-4.1-mini"]
+        case .deepseek:
+            return ["deepseek-chat", "deepseek-reasoner"]
+        case .openrouter:
+            return ["anthropic/claude-3.7-sonnet", "openai/gpt-4o-mini", "deepseek/deepseek-chat-v3-0324"]
+        case .custom:
+            return ["local-model"]
         }
+    }
+
+    public var defaultModel: String {
+        recommendedModels[0]
     }
 }
 
@@ -35,6 +47,7 @@ public final class AISettingsModel {
     private enum Keys {
         static let baseURL = "neuralterm.ai.baseURL"
         static let model = "neuralterm.ai.model"
+        static let cachedModels = "neuralterm.ai.cachedModels"
         static let defaultRawMode = "neuralterm.terminal.defaultRawMode"
         static let keychainAccount = "neuralterm.ai.apiKey"
     }
@@ -58,6 +71,16 @@ public final class AISettingsModel {
         }
     }
 
+    public var discoveredModels: [DiscoveredModel] = [] {
+        didSet {
+            if let data = try? JSONEncoder().encode(discoveredModels) {
+                UserDefaults.standard.set(data, forKey: Keys.cachedModels)
+            }
+        }
+    }
+    public var isLoadingModels: Bool = false
+    public var modelFetchError: String?
+
     private let keychain = KeychainStore()
 
     public init() {
@@ -65,11 +88,68 @@ public final class AISettingsModel {
         self.modelName = UserDefaults.standard.string(forKey: Keys.model) ?? AIPreset.ollama.defaultModel
         self.defaultRawMode = UserDefaults.standard.bool(forKey: Keys.defaultRawMode)
         self.apiKey = keychain.read(account: Keys.keychainAccount) ?? ""
+        if let data = UserDefaults.standard.data(forKey: Keys.cachedModels),
+           let decoded = try? JSONDecoder().decode([DiscoveredModel].self, from: data) {
+            self.discoveredModels = decoded
+        }
+    }
+
+    /// Ordered, deduplicated model IDs for Picker dropdowns (never empty).
+    public var selectableModelIDs: [String] {
+        var ids: [String] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ id: String) {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seen.contains(trimmed) else { return }
+            seen.insert(trimmed)
+            ids.append(trimmed)
+        }
+
+        if !discoveredModels.isEmpty {
+            for m in discoveredModels {
+                appendUnique(m.id)
+            }
+        } else {
+            let matchedPreset = AIPreset.allCases.first(where: {
+                baseURLString.localizedCaseInsensitiveContains($0.defaultBaseURL.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: ""))
+            }) ?? .ollama
+            for m in matchedPreset.recommendedModels {
+                appendUnique(m)
+            }
+        }
+
+        appendUnique(modelName)
+        return ids
     }
 
     public func applyPreset(_ preset: AIPreset) {
         baseURLString = preset.defaultBaseURL
         modelName = preset.defaultModel
+        discoveredModels = []
+        modelFetchError = nil
+        Task { await refreshModels() }
+    }
+
+    public func refreshModels() async {
+        let trimmedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedURL) else {
+            modelFetchError = ModelDiscoveryError.invalidURL.localizedDescription
+            return
+        }
+
+        isLoadingModels = true
+        modelFetchError = nil
+        do {
+            let fetched = try await ModelDiscoveryService.fetchModels(baseURL: url, apiKey: apiKey)
+            discoveredModels = fetched
+            if !fetched.isEmpty && !fetched.contains(where: { $0.id == modelName }) {
+                modelName = fetched[0].id
+            }
+        } catch {
+            modelFetchError = error.localizedDescription
+        }
+        isLoadingModels = false
     }
 
     public func makeProvider() -> OpenAICompatibleProvider? {
