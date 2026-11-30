@@ -116,7 +116,7 @@ struct ModernInputEditorView: View {
 
                 CommandEditorRepresentable(
                     text: $session.inputText,
-                    isFocusedPane: isFocusedPane,
+                    isFocusedPane: isFocusedPane && !session.shouldShowRawTerminal && !session.isSearchBarOpen,
                     onFocused: onFocused,
                     onSubmit: {
                         session.submitInputEditor()
