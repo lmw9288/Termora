@@ -186,97 +186,54 @@ public struct OpenAICompatibleProvider: LLMProvider {
         }.joined(separator: "\n")
     }
 
+    /// Returns `true` for reasoning / fixed-sampling models (o1/o3/o4, GPT-5, DeepSeek Reasoner, etc.)
+    /// that reject an explicit `temperature` field.
+    public static func shouldOmitTemperature(forModel model: String) -> Bool {
+        let leaf = (model.split(separator: "/").last.map(String.init) ?? model)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let fixedPrefixes = ["o1", "o3", "o4", "gpt-5", "codex-mini", "deepseek-reasoner"]
+        return fixedPrefixes.contains { leaf == $0 || leaf.hasPrefix($0 + "-") || leaf.hasPrefix($0 + ".") }
+    }
+
+    /// Detects gateways / APIs (including HTTP 200-wrapped Copilot errors) that reject `temperature`.
+    public static func isUnsupportedTemperatureError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        guard lower.contains("temperature") else { return false }
+        return lower.contains("unsupported")
+            || lower.contains("not supported")
+            || lower.contains("does not support")
+            || lower.contains("invalid_request")
+    }
+
     private func streamChat(system: String, user: String) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let cfg = config
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let endpoint = Self.chatCompletionsEndpoint(for: cfg.baseURL)
-                    var request = URLRequest(url: endpoint)
-                    request.httpMethod = "POST"
-                    request.timeoutInterval = 60
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-                    if !cfg.apiKey.isEmpty {
-                        request.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
-                    }
-
-                    let payload = ChatCompletionRequest(
-                        model: cfg.model,
-                        stream: true,
-                        temperature: 0.2,
-                        messages: [
-                            .init(role: "system", content: system),
-                            .init(role: "user", content: user)
-                        ]
-                    )
-                    request.httpBody = try JSONEncoder().encode(payload)
-
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw LLMProviderError.invalidEndpoint
-                    }
-                    guard (200..<300).contains(http.statusCode) else {
-                        var errorBody = ""
-                        for try await line in bytes.lines {
-                            errorBody += line
-                            if errorBody.count > 512 { break }
+                    let initialIncludeTemp = !Self.shouldOmitTemperature(forModel: cfg.model)
+                    do {
+                        try await Self.performStreamRequest(
+                            cfg: cfg,
+                            system: system,
+                            user: user,
+                            includeTemperature: initialIncludeTemp,
+                            continuation: continuation
+                        )
+                    } catch let err as LLMProviderError {
+                        if initialIncludeTemp,
+                           case .httpError(_, let msg) = err,
+                           Self.isUnsupportedTemperatureError(msg) {
+                            try await Self.performStreamRequest(
+                                cfg: cfg,
+                                system: system,
+                                user: user,
+                                includeTemperature: false,
+                                continuation: continuation
+                            )
+                        } else {
+                            throw err
                         }
-                        throw LLMProviderError.httpError(statusCode: http.statusCode, message: errorBody)
-                    }
-
-                    var emittedAnyContent = false
-                    var nonSSEBuffer = ""
-                    var sawSSE = false
-
-                    for try await line in bytes.lines {
-                        try Task.checkCancellation()
-                        let trimmedLine = line.trimmingCharacters(in: .whitespaces)
-                        if trimmedLine.isEmpty { continue }
-
-                        if trimmedLine.hasPrefix("data:") {
-                            sawSSE = true
-                            let dataPart = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                            if dataPart == "[DONE]" {
-                                break
-                            }
-                            guard let jsonData = dataPart.data(using: .utf8) else { continue }
-                            let extracted = Self.extractChunks(from: jsonData)
-                            if let apiErr = extracted.errorMessage {
-                                throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
-                            }
-                            if let thinking = extracted.thinking, !thinking.isEmpty {
-                                continuation.yield(.thinking(thinking))
-                            }
-                            if let content = extracted.content, !content.isEmpty {
-                                emittedAnyContent = true
-                                continuation.yield(.delta(content))
-                            }
-                        } else if !sawSSE {
-                            // Some gateways ignore stream=true and return regular JSON across lines
-                            if nonSSEBuffer.count < 262_144 {
-                                nonSSEBuffer.append(line)
-                                nonSSEBuffer.append("\n")
-                            }
-                        }
-                    }
-
-                    if !sawSSE && !nonSSEBuffer.isEmpty, let jsonData = nonSSEBuffer.data(using: .utf8) {
-                        let extracted = Self.extractChunks(from: jsonData)
-                        if let apiErr = extracted.errorMessage {
-                            throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
-                        }
-                        if let content = extracted.content, !content.isEmpty {
-                            emittedAnyContent = true
-                            continuation.yield(.delta(content))
-                        } else if let thinking = extracted.thinking, !thinking.isEmpty {
-                            emittedAnyContent = true
-                            continuation.yield(.delta(thinking))
-                        }
-                    }
-
-                    guard emittedAnyContent else {
-                        throw LLMProviderError.emptyResponse
                     }
 
                     continuation.yield(.completed)
@@ -290,6 +247,101 @@ public struct OpenAICompatibleProvider: LLMProvider {
             }
         }
     }
+
+    private static func performStreamRequest(
+        cfg: OpenAICompatibleConfig,
+        system: String,
+        user: String,
+        includeTemperature: Bool,
+        continuation: AsyncThrowingStream<AIStreamChunk, Error>.Continuation
+    ) async throws {
+        let endpoint = chatCompletionsEndpoint(for: cfg.baseURL)
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+        if !cfg.apiKey.isEmpty {
+            request.setValue("Bearer \(cfg.apiKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        let payload = ChatCompletionRequest(
+            model: cfg.model,
+            stream: true,
+            temperature: includeTemperature ? 0.2 : nil,
+            messages: [
+                .init(role: "system", content: system),
+                .init(role: "user", content: user)
+            ]
+        )
+        request.httpBody = try JSONEncoder().encode(payload)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMProviderError.invalidEndpoint
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            var errorBody = ""
+            for try await line in bytes.lines {
+                errorBody += line
+                if errorBody.count > 2048 { break }
+            }
+            throw LLMProviderError.httpError(statusCode: http.statusCode, message: errorBody)
+        }
+
+        var emittedAnyContent = false
+        var nonSSEBuffer = ""
+        var sawSSE = false
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if trimmedLine.isEmpty { continue }
+
+            if trimmedLine.hasPrefix("data:") {
+                sawSSE = true
+                let dataPart = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if dataPart == "[DONE]" {
+                    break
+                }
+                guard let jsonData = dataPart.data(using: .utf8) else { continue }
+                let extracted = extractChunks(from: jsonData)
+                if let apiErr = extracted.errorMessage {
+                    throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
+                }
+                if let thinking = extracted.thinking, !thinking.isEmpty {
+                    continuation.yield(.thinking(thinking))
+                }
+                if let content = extracted.content, !content.isEmpty {
+                    emittedAnyContent = true
+                    continuation.yield(.delta(content))
+                }
+            } else if !sawSSE {
+                if nonSSEBuffer.count < 262_144 {
+                    nonSSEBuffer.append(line)
+                    nonSSEBuffer.append("\n")
+                }
+            }
+        }
+
+        if !sawSSE && !nonSSEBuffer.isEmpty, let jsonData = nonSSEBuffer.data(using: .utf8) {
+            let extracted = extractChunks(from: jsonData)
+            if let apiErr = extracted.errorMessage {
+                throw LLMProviderError.httpError(statusCode: http.statusCode, message: apiErr)
+            }
+            if let content = extracted.content, !content.isEmpty {
+                emittedAnyContent = true
+                continuation.yield(.delta(content))
+            } else if let thinking = extracted.thinking, !thinking.isEmpty {
+                emittedAnyContent = true
+                continuation.yield(.delta(thinking))
+            }
+        }
+
+        guard emittedAnyContent else {
+            throw LLMProviderError.emptyResponse
+        }
+    }
 }
 
 private struct ChatCompletionRequest: Encodable {
@@ -300,6 +352,6 @@ private struct ChatCompletionRequest: Encodable {
 
     let model: String
     let stream: Bool
-    let temperature: Double
+    let temperature: Double?
     let messages: [Message]
 }
