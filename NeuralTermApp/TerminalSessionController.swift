@@ -239,6 +239,7 @@ final class AIAssistantBlock: Identifiable {
     let prompt: String
     let modelName: String
     let createdAt: Date
+    var updatedAt: Date
     var responseText: String = ""
     var thinkingChars: Int = 0
     var isLoading: Bool = true
@@ -251,6 +252,7 @@ final class AIAssistantBlock: Identifiable {
         self.prompt = prompt
         self.modelName = modelName
         self.createdAt = createdAt
+        self.updatedAt = createdAt
     }
 }
 
@@ -803,6 +805,7 @@ final class TerminalSessionController: Identifiable {
             }
         }
         aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: trimmed))
+        aiBlock.updatedAt = Date()
         aiBlock.isLoading = true
         aiBlock.errorMessage = nil
         aiBlock.thinkingChars = 0
@@ -912,6 +915,7 @@ final class TerminalSessionController: Identifiable {
                 }
             }
             aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: observationMsg))
+            aiBlock.updatedAt = Date()
             aiBlock.thinkingChars = 0
 
             await self.executeConversationTurn(for: aiBlock, provider: provider)
@@ -949,6 +953,7 @@ final class TerminalSessionController: Identifiable {
                     accumulated += text
                     let cleaned = Self.stripThinkOnly(accumulated)
                     aiBlock.responseText = cleaned
+                    aiBlock.updatedAt = Date()
                     if aiBlock.turns.indices.contains(assistantIdx) {
                         aiBlock.turns[assistantIdx].text = cleaned
                     }
@@ -959,6 +964,7 @@ final class TerminalSessionController: Identifiable {
             let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
             if !finalText.isEmpty {
                 aiBlock.responseText = finalText
+                aiBlock.updatedAt = Date()
                 if aiBlock.turns.indices.contains(assistantIdx) {
                     aiBlock.turns[assistantIdx].text = finalText
                 }

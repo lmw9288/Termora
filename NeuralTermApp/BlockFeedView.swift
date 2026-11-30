@@ -13,10 +13,11 @@ private enum UnifiedFeedItem: Identifiable {
         }
     }
 
+    @MainActor
     var sortDate: Date {
         switch self {
         case .command(let b): return b.startedAt
-        case .ai(let a): return a.createdAt
+        case .ai(let a): return a.updatedAt
         }
     }
 }
@@ -148,6 +149,7 @@ struct BlockFeedView: View {
                             case .ai(let aiBlock):
                                 AIAssistantBlockCard(
                                     aiBlock: aiBlock,
+                                    theme: session.settings.activeTheme,
                                     suggestedCommand: session.extractSuggestedCommand(from: aiBlock.responseText),
                                     onFillCommand: { cmd in
                                         session.inputText = cmd
@@ -213,6 +215,9 @@ struct BlockFeedView: View {
                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
             }
             .onChange(of: session.aiBlocks.last?.responseText.count ?? 0) { _, _ in
+                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+            .onChange(of: session.aiBlocks.last?.updatedAt) { _, _ in
                 proxy.scrollTo("bottom-anchor", anchor: .bottom)
             }
         }
@@ -656,6 +661,7 @@ private struct InlineDiagnosisCard: View {
 
 private struct AIAssistantBlockCard: View {
     let aiBlock: AIAssistantBlock
+    let theme: TerminalTheme
     let suggestedCommand: String?
     let onFillCommand: (String) -> Void
     let onRunCommand: (String) -> Void
@@ -769,7 +775,7 @@ private struct AIAssistantBlockCard: View {
                         .textSelection(.enabled)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
+                        .background(theme.isDark ? Color.black.opacity(0.32) : Color.black.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -792,7 +798,7 @@ private struct AIAssistantBlockCard: View {
                                 .textSelection(.enabled)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
+                                .background(theme.isDark ? Color.black.opacity(0.32) : Color.black.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
 
@@ -859,7 +865,7 @@ private struct AIAssistantBlockCard: View {
                         .font(.system(size: 11.5))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
+                        .background(theme.isDark ? Color.black.opacity(0.24) : Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
                         .onSubmit {
                             let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !q.isEmpty else { return }
