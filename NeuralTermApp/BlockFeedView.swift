@@ -74,6 +74,9 @@ struct BlockFeedView: View {
                                     onRunCommand: { cmd in
                                         session.executeShellCommand(cmd)
                                     },
+                                    onRunAgentStep: { cmd in
+                                        session.runAgentStep(for: aiBlock, command: cmd)
+                                    },
                                     onOpenSettings: {
                                         session.shouldOpenAISettings = true
                                     },
@@ -489,6 +492,7 @@ private struct AIAssistantBlockCard: View {
     let suggestedCommand: String?
     let onFillCommand: (String) -> Void
     let onRunCommand: (String) -> Void
+    let onRunAgentStep: (String) -> Void
     let onOpenSettings: () -> Void
     let onDismiss: () -> Void
 
@@ -498,9 +502,18 @@ private struct AIAssistantBlockCard: View {
                 Image(systemName: "sparkles")
                     .font(.caption)
                     .foregroundStyle(.blue)
-                Text("AI 助手 · \(aiBlock.modelName)")
+                Text("AI Agent · \(aiBlock.modelName)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.blue)
+
+                if !aiBlock.observations.isEmpty {
+                    Text("已执行 \(aiBlock.observations.count) 步")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.green.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.green)
+                }
 
                 if aiBlock.redactionCount > 0 {
                     Text("已脱敏 \(aiBlock.redactionCount) 处密钥")
@@ -516,7 +529,7 @@ private struct AIAssistantBlockCard: View {
                 if aiBlock.isLoading {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini)
-                        Text(aiBlock.thinkingChars > 0 && aiBlock.responseText.isEmpty ? "思考中 (\(aiBlock.thinkingChars) 字)…" : "生成中…")
+                        Text(aiBlock.thinkingChars > 0 && aiBlock.responseText.isEmpty ? "思考中 (\(aiBlock.thinkingChars) 字)…" : "分析中…")
                             .font(.caption2)
                             .foregroundStyle(.blue)
                     }
@@ -565,22 +578,38 @@ private struct AIAssistantBlockCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
 
-                if let cmd = suggestedCommand {
+                if let cmd = suggestedCommand, !aiBlock.isLoading {
+                    let isReadOnly = SafeCommandClassifier.isSafeReadOnly(cmd)
                     HStack(spacing: 8) {
+                        Text(isReadOnly ? "只读命令" : "需确认操作")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((isReadOnly ? Color.green : Color.orange).opacity(0.18), in: Capsule())
+                            .foregroundStyle(isReadOnly ? Color.green : Color.orange)
+
+                        Button {
+                            onRunAgentStep(cmd)
+                        } label: {
+                            Label("执行并反馈给 AI", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button {
+                            onRunCommand(cmd)
+                        } label: {
+                            Label("仅执行", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
                         Button {
                             onFillCommand(cmd)
                         } label: {
                             Label("填入输入框", systemImage: "arrow.turn.down.left")
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            onRunCommand(cmd)
-                        } label: {
-                            Label("立即执行", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                     }
                 }

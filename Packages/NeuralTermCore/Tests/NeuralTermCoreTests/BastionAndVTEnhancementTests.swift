@@ -56,4 +56,55 @@ struct BastionAndVTEnhancementTests {
         #expect(hits[0].totalRow == 1)
         #expect(hits[0].col == 0)
     }
+
+    @Test("SSHConfigParser parses Host aliases and ignores wildcards")
+    func sshConfigParsing() {
+        let sample = """
+        # global defaults
+        Host *
+            ServerAliveInterval 60
+
+        Host jms
+            User limingwei
+            Port 2222
+            HostName jms.ddpurse.com
+
+        Host aws
+            HostName 44.235.241.213
+            User root
+        """
+        let hosts = SSHConfigParser.parse(sample)
+        #expect(hosts.count == 2)
+        #expect(hosts[0].alias == "jms")
+        #expect(hosts[0].port == 2222)
+        #expect(hosts[0].user == "limingwei")
+        #expect(hosts[0].toBastionProfile().sshCommandLine == "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p 2222 limingwei@jms")
+        #expect(hosts[1].alias == "aws")
+        #expect(hosts[1].port == 22)
+    }
+
+    @Test("SafeCommandClassifier allows read-only inspection and blocks mutations")
+    func safeCommandClassification() {
+        #expect(SafeCommandClassifier.isSafeReadOnly("ls -la"))
+        #expect(SafeCommandClassifier.isSafeReadOnly("ps aux | grep python"))
+        #expect(SafeCommandClassifier.isSafeReadOnly("git status"))
+        #expect(!SafeCommandClassifier.isSafeReadOnly("rm -rf /tmp/foo"))
+        #expect(!SafeCommandClassifier.isSafeReadOnly("echo hi > out.txt"))
+        #expect(!SafeCommandClassifier.isSafeReadOnly("ls && sudo reboot"))
+    }
+
+    @Test("TerminalEmulator updates cursor style via DECSCUSR")
+    func decscusrCursorStyle() {
+        let emu = TerminalEmulator(cols: 20, rows: 4)
+        #expect(emu.snapshot().cursorStyle == .block)
+
+        emu.feed(Data("\u{1B}[6 q".utf8))
+        #expect(emu.snapshot().cursorStyle == .bar)
+
+        emu.feed(Data("\u{1B}[4 q".utf8))
+        #expect(emu.snapshot().cursorStyle == .underline)
+
+        emu.feed(Data("\u{1B}[2 q".utf8))
+        #expect(emu.snapshot().cursorStyle == .block)
+    }
 }

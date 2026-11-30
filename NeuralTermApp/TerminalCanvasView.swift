@@ -18,6 +18,7 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
             nsView.session = session
         }
         nsView.onFocused = onFocused
+        nsView.updateFontIfNeeded(CGFloat(session.settings.fontSize))
         nsView.ensureSessionStarted()
         nsView.scheduleCoalescedRedraw()
         if isFocusedPane
@@ -38,11 +39,12 @@ final class TerminalCanvasNSView: NSView {
     var session: TerminalSessionController
     var onFocused: () -> Void
 
-    private let baseFont: NSFont
-    private let boldFont: NSFont
-    private let italicFont: NSFont
-    private let cellWidth: CGFloat
-    private let cellHeight: CGFloat
+    private var currentFontSize: CGFloat
+    private var baseFont: NSFont
+    private var boldFont: NSFont
+    private var italicFont: NSFont
+    private var cellWidth: CGFloat
+    private var cellHeight: CGFloat
     private let paddingX: CGFloat = 14
     private let paddingY: CGFloat = 10
 
@@ -65,12 +67,43 @@ final class TerminalCanvasNSView: NSView {
         self.session = session
         self.onFocused = onFocused
 
-        let fontSize: CGFloat = 13.5
-        let mono = NSFont(name: "SFMono-Regular", size: fontSize)
-            ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        self.baseFont = mono
-        self.boldFont = NSFontManager.shared.convert(mono, toHaveTrait: .boldFontMask)
-        self.italicFont = NSFontManager.shared.convert(mono, toHaveTrait: .italicFontMask)
+        let fontSize = CGFloat(session.settings.fontSize)
+        self.currentFontSize = fontSize
+        let metrics = Self.buildFontMetrics(size: fontSize)
+        self.baseFont = metrics.base
+        self.boldFont = metrics.bold
+        self.italicFont = metrics.italic
+        self.cellWidth = metrics.cellWidth
+        self.cellHeight = metrics.cellHeight
+
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    func updateFontIfNeeded(_ newSize: CGFloat) {
+        guard abs(newSize - currentFontSize) > 0.1 else { return }
+        currentFontSize = newSize
+        let metrics = Self.buildFontMetrics(size: newSize)
+        baseFont = metrics.base
+        boldFont = metrics.bold
+        italicFont = metrics.italic
+        cellWidth = metrics.cellWidth
+        cellHeight = metrics.cellHeight
+        let grid = computeGridSize()
+        session.resize(
+            cols: grid.cols,
+            rows: grid.rows,
+            pixelWidth: Int(max(0, bounds.width)),
+            pixelHeight: Int(max(0, bounds.height))
+        )
+        needsDisplay = true
+    }
+
+    private static func buildFontMetrics(size: CGFloat) -> (base: NSFont, bold: NSFont, italic: NSFont, cellWidth: CGFloat, cellHeight: CGFloat) {
+        let mono = NSFont(name: "SFMono-Regular", size: size)
+            ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let bold = NSFontManager.shared.convert(mono, toHaveTrait: .boldFontMask)
+        let italic = NSFontManager.shared.convert(mono, toHaveTrait: .italicFontMask)
 
         let ctFont = mono as CTFont
         var glyph = CTFontGetGlyphWithName(ctFont, "M" as CFString)
@@ -80,14 +113,12 @@ final class TerminalCanvasNSView: NSView {
         }
         var advance = CGSize.zero
         CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyph, &advance, 1)
-        self.cellWidth = max(7, ceil(advance.width))
+        let cellW = max(6, ceil(advance.width))
         let ascender = CTFontGetAscent(ctFont)
         let descender = CTFontGetDescent(ctFont)
         let leading = CTFontGetLeading(ctFont)
-        self.cellHeight = ceil(ascender + descender + leading) + 3
-
-        super.init(frame: .zero)
-        wantsLayer = true
+        let cellH = ceil(ascender + descender + leading) + 3
+        return (mono, bold, italic, cellW, cellH)
     }
 
     @available(*, unavailable)
@@ -193,18 +224,31 @@ final class TerminalCanvasNSView: NSView {
             }
         }
 
-        // 2. Cursor
+        // 2. Cursor (supports Block / Underline / Bar via DECSCUSR)
         if snap.scrollOffset == 0 && snap.cursorVisible {
             let cx = paddingX + CGFloat(snap.cursor.col) * cellWidth
             let cy = paddingY + CGFloat(snap.cursor.row) * cellHeight
-            let cursorRect = CGRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
-            ctx.setFillColor(NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: isFocused ? 0.78 : 0.25).cgColor)
-            if isFocused {
-                ctx.fill(cursorRect)
-            } else {
-                ctx.setStrokeColor(NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: 0.75).cgColor)
-                ctx.setLineWidth(1.2)
-                ctx.stroke(cursorRect.insetBy(dx: 0.6, dy: 0.6))
+            let cursorColor = NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: isFocused ? 0.82 : 0.30)
+
+            switch snap.cursorStyle {
+            case .block:
+                let cursorRect = CGRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
+                if isFocused {
+                    ctx.setFillColor(cursorColor.cgColor)
+                    ctx.fill(cursorRect)
+                } else {
+                    ctx.setStrokeColor(cursorColor.cgColor)
+                    ctx.setLineWidth(1.2)
+                    ctx.stroke(cursorRect.insetBy(dx: 0.6, dy: 0.6))
+                }
+            case .underline:
+                let barRect = CGRect(x: cx, y: cy + cellHeight - 2.5, width: cellWidth, height: 2.5)
+                ctx.setFillColor(cursorColor.cgColor)
+                ctx.fill(barRect)
+            case .bar:
+                let barRect = CGRect(x: cx, y: cy + 1, width: 2.0, height: cellHeight - 2)
+                ctx.setFillColor(cursorColor.cgColor)
+                ctx.fill(barRect)
             }
         }
 
@@ -419,6 +463,27 @@ final class TerminalCanvasNSView: NSView {
         if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
             session.sendPaste(text)
         }
+    }
+
+    @objc private func askAIWithSelection(_ sender: Any?) {
+        guard let text = selectedString() else { return }
+        session.askAIWithSelection(text)
+    }
+
+    @objc private func clearScreenAction(_ sender: Any?) {
+        session.clearTerminal()
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        if let selected = selectedString(), !selected.isEmpty {
+            menu.addItem(NSMenuItem(title: "复制", action: #selector(copy(_:)), keyEquivalent: ""))
+            menu.addItem(NSMenuItem(title: "选中内容问 AI", action: #selector(askAIWithSelection(_:)), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
+        menu.addItem(NSMenuItem(title: "粘贴", action: #selector(paste(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "清屏", action: #selector(clearScreenAction(_:)), keyEquivalent: ""))
+        return menu
     }
 
     // MARK: - Keyboard

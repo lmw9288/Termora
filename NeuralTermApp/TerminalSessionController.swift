@@ -49,6 +49,7 @@ public final class AISettingsModel {
         static let model = "neuralterm.ai.model"
         static let cachedModels = "neuralterm.ai.cachedModels"
         static let defaultRawMode = "neuralterm.terminal.defaultRawMode"
+        static let fontSize = "neuralterm.terminal.fontSize"
         static let keychainAccount = "neuralterm.ai.apiKey"
     }
 
@@ -57,6 +58,9 @@ public final class AISettingsModel {
     }
     public var modelName: String {
         didSet { UserDefaults.standard.set(modelName, forKey: Keys.model) }
+    }
+    public var fontSize: Double {
+        didSet { UserDefaults.standard.set(fontSize, forKey: Keys.fontSize) }
     }
     public var defaultRawMode: Bool {
         didSet { UserDefaults.standard.set(defaultRawMode, forKey: Keys.defaultRawMode) }
@@ -87,11 +91,21 @@ public final class AISettingsModel {
         self.baseURLString = UserDefaults.standard.string(forKey: Keys.baseURL) ?? AIPreset.ollama.defaultBaseURL
         self.modelName = UserDefaults.standard.string(forKey: Keys.model) ?? AIPreset.ollama.defaultModel
         self.defaultRawMode = UserDefaults.standard.bool(forKey: Keys.defaultRawMode)
+        let savedFontSize = UserDefaults.standard.double(forKey: Keys.fontSize)
+        self.fontSize = savedFontSize > 8 ? savedFontSize : 13.5
         self.apiKey = keychain.read(account: Keys.keychainAccount) ?? ""
         if let data = UserDefaults.standard.data(forKey: Keys.cachedModels),
            let decoded = try? JSONDecoder().decode([DiscoveredModel].self, from: data) {
             self.discoveredModels = decoded
         }
+    }
+
+    public func adjustFontSize(delta: Double) {
+        fontSize = min(24.0, max(10.0, fontSize + delta))
+    }
+
+    public func resetFontSize() {
+        fontSize = 13.5
     }
 
     /// Ordered, deduplicated model IDs for Picker dropdowns (never empty).
@@ -187,6 +201,7 @@ final class AIAssistantBlock: Identifiable {
     var isLoading: Bool = true
     var errorMessage: String?
     var redactionCount: Int = 0
+    var observations: [OpenAICompatibleProvider.AgentObservation] = []
 
     init(prompt: String, modelName: String, createdAt: Date = Date()) {
         self.prompt = prompt
@@ -715,6 +730,117 @@ final class TerminalSessionController: Identifiable {
 
     func dismissAIBlock(_ id: UUID) {
         aiBlocks.removeAll { $0.id == id }
+    }
+
+    func clearTerminal() {
+        if shouldShowRawTerminal {
+            sendInput("\u{0C}")
+        } else {
+            blockStore.clear()
+            aiBlocks.removeAll()
+        }
+    }
+
+    func askAIWithSelection(_ selectedText: String) {
+        let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if shouldShowRawTerminal {
+            rawAIPromptText = "解释或排查这段选中内容：\n\(trimmed.prefix(1200))"
+            isRawCommandOverlayOpen = true
+            rawAIError = nil
+            generateRawScreenCommand()
+        } else {
+            generateInlineCommand(from: "解释或解决以下输出：\n\(trimmed.prefix(1200))")
+        }
+    }
+
+    /// Executes a suggested command in the live zsh PTY, captures its exit code and output,
+    /// and feeds the observation back into the AI Agent for the next diagnostic step.
+    func runAgentStep(for aiBlock: AIAssistantBlock, command: String) {
+        let cleanCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCmd.isEmpty else { return }
+        guard let provider = settings.makeProvider() else {
+            aiBlock.errorMessage = "无效的 LLM Base URL，请点击「AI 设置」检查。"
+            return
+        }
+
+        aiTask?.cancel()
+        aiBlock.isLoading = true
+        aiBlock.errorMessage = nil
+        aiBlock.responseText = "正在执行 `$ \(cleanCmd)` …"
+
+        let baselineBlockCount = blockStore.blocks.count
+        executeShellCommand(cleanCmd)
+
+        aiTask = Task { [weak self] in
+            guard let self else { return }
+
+            // Wait for the executed CommandBlock to finish (up to 25 seconds)
+            var capturedBlock: CommandBlock?
+            for _ in 0..<250 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return }
+                if self.blockStore.blocks.count > baselineBlockCount,
+                   let latest = self.blockStore.blocks.last,
+                   !latest.isRunning {
+                    capturedBlock = latest
+                    break
+                }
+            }
+
+            let redactor = SecretRedactor()
+            let rawOut = capturedBlock?.output ?? self.emulator.recentPlainText(maxLines: 60)
+            let boundedOut = String(rawOut.suffix(4_000))
+            let redacted = redactor.redact(boundedOut)
+            aiBlock.redactionCount += redacted.redactionCount
+
+            aiBlock.observations.append(
+                OpenAICompatibleProvider.AgentObservation(
+                    command: cleanCmd,
+                    exitCode: capturedBlock?.exitCode,
+                    output: redacted.text
+                )
+            )
+
+            aiBlock.responseText = ""
+            aiBlock.thinkingChars = 0
+
+            let context = self.contextBuilder.build(
+                currentDirectory: self.blockStore.currentDirectory,
+                gitStatus: self.gitStatus,
+                blocks: self.blockStore.blocks
+            )
+
+            var accumulated = ""
+            do {
+                for try await chunk in provider.streamAgentStep(
+                    goal: aiBlock.prompt,
+                    observations: aiBlock.observations,
+                    context: context
+                ) {
+                    switch chunk {
+                    case .thinking(let t):
+                        aiBlock.thinkingChars += t.count
+                    case .delta(let text):
+                        accumulated += text
+                        aiBlock.responseText = Self.stripThinkOnly(accumulated)
+                    case .completed:
+                        break
+                    }
+                }
+                let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !finalText.isEmpty {
+                    aiBlock.responseText = finalText
+                } else {
+                    aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
+                }
+            } catch is CancellationError {
+                aiBlock.errorMessage = "已取消"
+            } catch {
+                aiBlock.errorMessage = error.localizedDescription
+            }
+            aiBlock.isLoading = false
+        }
     }
 
     /// Generates a command using live screen + scrollback context when inside SSH / JumpServer / Raw mode.
