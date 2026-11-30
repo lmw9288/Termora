@@ -63,4 +63,25 @@ struct RedactorTests {
         let ollamaModels = try ModelDiscoveryService.parseOllamaTagsResponse(Data(ollamaJSON.utf8))
         #expect(ollamaModels.map(\.id) == ["llama3.2:latest", "qwen2.5-coder:7b"])
     }
+
+    @Test("OpenAICompatibleProvider normalizes endpoints and parses SSE, reasoning, and non-SSE payloads")
+    func parsesProviderResponses() {
+        let u1 = OpenAICompatibleProvider.chatCompletionsEndpoint(for: URL(string: "http://127.0.0.1:11434")!)
+        #expect(u1.absoluteString == "http://127.0.0.1:11434/v1/chat/completions")
+
+        let u2 = OpenAICompatibleProvider.chatCompletionsEndpoint(for: URL(string: "https://api.openai.com/v1")!)
+        #expect(u2.absoluteString == "https://api.openai.com/v1/chat/completions")
+
+        let u3 = OpenAICompatibleProvider.chatCompletionsEndpoint(for: URL(string: "https://proxy.example.com/v1/chat/completions")!)
+        #expect(u3.absoluteString == "https://proxy.example.com/v1/chat/completions")
+
+        let sseReasoning = #"{"choices":[{"delta":{"reasoning_content":"checking","content":null}}]}"#
+        let r1 = OpenAICompatibleProvider.extractChunks(from: Data(sseReasoning.utf8))
+        #expect(r1.thinking == "checking")
+        #expect(r1.content == nil)
+
+        let nonSSE = #"{"choices":[{"message":{"content":"lsof -i :8080"}}]}"#
+        let r2 = OpenAICompatibleProvider.extractChunks(from: Data(nonSSE.utf8))
+        #expect(r2.content == "lsof -i :8080")
+    }
 }

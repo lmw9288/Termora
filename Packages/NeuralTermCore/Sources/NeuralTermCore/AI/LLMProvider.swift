@@ -78,6 +78,7 @@ public struct ContextBuilder: Sendable {
 }
 
 public enum AIStreamChunk: Sendable, Equatable {
+    case thinking(String)
     case delta(String)
     case completed
 }
