@@ -770,10 +770,14 @@ private struct TerminalPaneContainerView: View {
 
                     if session.shouldShowRawTerminal && session.isRawCommandOverlayOpen {
                         RawScreenAIOverlay(session: session)
-                            .padding(16)
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+
+                Divider().opacity(0.15)
+                rawModeBottomBar
             }
             .opacity(session.shouldShowRawTerminal ? 1 : 0)
             .allowsHitTesting(session.shouldShowRawTerminal)
@@ -861,6 +865,60 @@ private struct TerminalPaneContainerView: View {
             return suffix.isEmpty ? "~" : "~" + suffix
         }
         return dir
+    }
+
+    private var rawModeBottomBar: some View {
+        let theme = session.settings.activeTheme
+        return HStack(spacing: 8) {
+            Button {
+                session.toggleInputAIMode()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: session.isRawCommandOverlayOpen ? "sparkles" : "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(session.isRawCommandOverlayOpen ? "AI" : "Shell")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(
+                    (session.isRawCommandOverlayOpen ? Color.blue : Color.green).opacity(0.16),
+                    in: Capsule()
+                )
+                .foregroundStyle(session.isRawCommandOverlayOpen ? Color.blue : Color.green)
+            }
+            .buttonStyle(.plain)
+            .help("开启 / 收起远程屏幕 AI 助手 (⌘K)")
+
+            Button {
+                session.rawAIError = nil
+                session.isRawCommandOverlayOpen = true
+            } label: {
+                HStack(spacing: 6) {
+                    Text(session.isRawCommandOverlayOpen
+                         ? "AI 已开启：可在上方基于当前远程屏幕提问或执行诊断…"
+                         : "点击此处或按 ⌘K 基于当前远程/堡垒机屏幕问 AI…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(session.isRawCommandOverlayOpen ? .blue : .secondary)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let profile = session.activeBastionProfile {
+                Text("SSH · \(profile.name.isEmpty ? profile.host : profile.name)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.green.opacity(0.12), in: Capsule())
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .background(Color(red: theme.surface.r, green: theme.surface.g, blue: theme.surface.b, opacity: 0.72))
     }
 }
 
@@ -1037,6 +1095,31 @@ private struct RawScreenAIOverlay: View {
                         .textSelection(.enabled)
 
                     if !session.rawGeneratedCommand.isEmpty {
+                        if let extractedCmd = session.extractedRawCommand {
+                            HStack(spacing: 8) {
+                                Text("$ \(extractedCmd)")
+                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.green)
+                                    .lineLimit(2)
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button("填入终端") {
+                                    session.typeRawGeneratedCommand(execute: false)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("直接执行") {
+                                    session.typeRawGeneratedCommand(execute: true)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                        }
+
                         HStack {
                             if session.lastRedactionCount > 0 {
                                 Text("已自动脱敏 \(session.lastRedactionCount) 处密钥")
@@ -1044,24 +1127,19 @@ private struct RawScreenAIOverlay: View {
                                     .foregroundStyle(.orange)
                             }
                             Spacer()
-                            Button("复制") {
+                            Button("复制回复") {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(session.rawGeneratedCommand, forType: .string)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
 
-                            Button("键入终端") {
-                                session.typeRawGeneratedCommand(execute: false)
+                            Button("抓取最新屏幕重问") {
+                                session.generateRawScreenCommand()
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-
-                            Button("键入并回车执行") {
-                                session.typeRawGeneratedCommand(execute: true)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .disabled(session.rawAIPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
