@@ -84,4 +84,19 @@ struct RedactorTests {
         let r2 = OpenAICompatibleProvider.extractChunks(from: Data(nonSSE.utf8))
         #expect(r2.content == "lsof -i :8080")
     }
+
+    @Test("OpenAICompatibleProvider omits temperature for fixed-sampling models and recognizes Copilot/OpenAI rejection errors")
+    func handlesUnsupportedTemperature() {
+        #expect(OpenAICompatibleProvider.shouldOmitTemperature(forModel: "gpt-5"))
+        #expect(OpenAICompatibleProvider.shouldOmitTemperature(forModel: "copilot/gpt-5-mini"))
+        #expect(OpenAICompatibleProvider.shouldOmitTemperature(forModel: "o3-mini"))
+        #expect(OpenAICompatibleProvider.shouldOmitTemperature(forModel: "o4-mini"))
+        #expect(OpenAICompatibleProvider.shouldOmitTemperature(forModel: "deepseek-reasoner"))
+        #expect(!OpenAICompatibleProvider.shouldOmitTemperature(forModel: "gpt-4o-mini"))
+        #expect(!OpenAICompatibleProvider.shouldOmitTemperature(forModel: "claude-3.7-sonnet"))
+
+        let copilotErr = "Copilot: Unsupported parameter: 'temperature' is not supported with this model. (HTTP 400, invalid_request_body, request id 00000)"
+        #expect(OpenAICompatibleProvider.isUnsupportedTemperatureError(copilotErr))
+        #expect(!OpenAICompatibleProvider.isUnsupportedTemperatureError("Invalid API key provided"))
+    }
 }
