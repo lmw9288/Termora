@@ -204,56 +204,17 @@ public struct OpenAICompatibleProvider: LLMProvider {
         }.joined(separator: "\n")
     }
 
-    /// Returns `true` for reasoning / fixed-sampling models (o1/o3/o4, GPT-5, DeepSeek Reasoner, etc.)
-    /// that reject an explicit `temperature` field.
-    public static func shouldOmitTemperature(forModel model: String) -> Bool {
-        let leaf = (model.split(separator: "/").last.map(String.init) ?? model)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let fixedPrefixes = ["o1", "o3", "o4", "gpt-5", "codex-mini", "deepseek-reasoner"]
-        return fixedPrefixes.contains { leaf == $0 || leaf.hasPrefix($0 + "-") || leaf.hasPrefix($0 + ".") }
-    }
-
-    /// Detects gateways / APIs (including HTTP 200-wrapped Copilot errors) that reject `temperature`.
-    public static func isUnsupportedTemperatureError(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        guard lower.contains("temperature") else { return false }
-        return lower.contains("unsupported")
-            || lower.contains("not supported")
-            || lower.contains("does not support")
-            || lower.contains("invalid_request")
-    }
-
     private func streamChat(system: String, user: String) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let cfg = config
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let initialIncludeTemp = !Self.shouldOmitTemperature(forModel: cfg.model)
-                    do {
-                        try await Self.performStreamRequest(
-                            cfg: cfg,
-                            system: system,
-                            user: user,
-                            includeTemperature: initialIncludeTemp,
-                            continuation: continuation
-                        )
-                    } catch let err as LLMProviderError {
-                        if initialIncludeTemp,
-                           case .httpError(_, let msg) = err,
-                           Self.isUnsupportedTemperatureError(msg) {
-                            try await Self.performStreamRequest(
-                                cfg: cfg,
-                                system: system,
-                                user: user,
-                                includeTemperature: false,
-                                continuation: continuation
-                            )
-                        } else {
-                            throw err
-                        }
-                    }
-
+                    try await Self.performStreamRequest(
+                        cfg: cfg,
+                        system: system,
+                        user: user,
+                        continuation: continuation
+                    )
                     continuation.yield(.completed)
                     continuation.finish()
                 } catch {
@@ -270,7 +231,6 @@ public struct OpenAICompatibleProvider: LLMProvider {
         cfg: OpenAICompatibleConfig,
         system: String,
         user: String,
-        includeTemperature: Bool,
         continuation: AsyncThrowingStream<AIStreamChunk, Error>.Continuation
     ) async throws {
         let endpoint = chatCompletionsEndpoint(for: cfg.baseURL)
@@ -286,7 +246,6 @@ public struct OpenAICompatibleProvider: LLMProvider {
         let payload = ChatCompletionRequest(
             model: cfg.model,
             stream: true,
-            temperature: includeTemperature ? 0.2 : nil,
             messages: [
                 .init(role: "system", content: system),
                 .init(role: "user", content: user)
@@ -377,6 +336,5 @@ private struct ChatCompletionRequest: Encodable {
 
     let model: String
     let stream: Bool
-    let temperature: Double?
     let messages: [Message]
 }

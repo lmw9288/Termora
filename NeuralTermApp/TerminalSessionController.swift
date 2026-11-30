@@ -746,6 +746,18 @@ final class TerminalSessionController: Identifiable {
         }
     }
 
+    func toggleInputAIMode() {
+        if shouldShowRawTerminal {
+            isRawCommandOverlayOpen.toggle()
+            rawAIError = nil
+        } else if isInputAIMode {
+            let trimmed = inputText.drop(while: { $0 == " " || $0 == "#" })
+            inputText = String(trimmed)
+        } else {
+            inputText = "# " + inputText
+        }
+    }
+
     // MARK: - AI Flows
 
     func generateInlineCommand(from prompt: String) {
