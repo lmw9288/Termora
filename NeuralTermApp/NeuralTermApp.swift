@@ -127,6 +127,12 @@ private struct WorkspaceRootView: View {
                 workspace.connectBastion(profile)
             }
         }
+        .onChange(of: workspace.activeSession.shouldOpenAISettings) { _, open in
+            if open {
+                workspace.activeSession.shouldOpenAISettings = false
+                showSettingsSheet = true
+            }
+        }
     }
 
     private var minimalTabBar: some View {
@@ -506,15 +512,17 @@ private struct BastionSmartBanner: View {
 
 private struct RawScreenAIOverlay: View {
     @Bindable var session: TerminalSessionController
+    @FocusState private var isPromptFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(.blue)
-                TextField("基于当前远程屏幕内容生成命令（不会自动回车）…", text: $session.rawAIPromptText)
+                TextField("基于当前远程屏幕内容生成命令（回车发送）…", text: $session.rawAIPromptText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
+                    .focused($isPromptFocused)
                     .onSubmit {
                         session.generateRawScreenCommand()
                     }
@@ -522,7 +530,7 @@ private struct RawScreenAIOverlay: View {
                 if session.isGeneratingRawAI {
                     ProgressView().controlSize(.small)
                 } else {
-                    Button("生成") {
+                    Button("发送") {
                         session.generateRawScreenCommand()
                     }
                     .buttonStyle(.borderedProminent)
@@ -542,35 +550,39 @@ private struct RawScreenAIOverlay: View {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.red)
-            }
-
-            if !session.rawGeneratedCommand.isEmpty {
+                    .textSelection(.enabled)
+            } else if session.isGeneratingRawAI || !session.rawGeneratedCommand.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(session.rawGeneratedCommand)
+                    Text(session.rawGeneratedCommand.isEmpty
+                        ? "已发送请求，等待 \(session.settings.modelName) 响应…"
+                        : session.rawGeneratedCommand)
                         .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(session.rawGeneratedCommand.isEmpty ? .secondary : .primary)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
                         .textSelection(.enabled)
 
-                    HStack {
-                        if session.lastRedactionCount > 0 {
-                            Text("已自动脱敏 \(session.lastRedactionCount) 处密钥")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                        Spacer()
-                        Button("键入终端") {
-                            session.typeRawGeneratedCommand(execute: false)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    if !session.rawGeneratedCommand.isEmpty {
+                        HStack {
+                            if session.lastRedactionCount > 0 {
+                                Text("已自动脱敏 \(session.lastRedactionCount) 处密钥")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                            Spacer()
+                            Button("键入终端") {
+                                session.typeRawGeneratedCommand(execute: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
 
-                        Button("键入并回车执行") {
-                            session.typeRawGeneratedCommand(execute: true)
+                            Button("键入并回车执行") {
+                                session.typeRawGeneratedCommand(execute: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
                     }
                 }
             }
@@ -582,6 +594,9 @@ private struct RawScreenAIOverlay: View {
                 .stroke(Color.blue.opacity(0.4), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+        .onAppear {
+            isPromptFocused = true
+        }
     }
 }
 
