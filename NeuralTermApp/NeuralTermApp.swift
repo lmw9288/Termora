@@ -64,7 +64,12 @@ struct NeuralTermApp: App {
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
 
-                Button("切换焦点窗格") {
+                Button("切换上一个焦点窗格") {
+                    workspace.focusPreviousPane()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+
+                Button("切换下一个焦点窗格") {
                     workspace.focusNextPane()
                 }
                 .keyboardShortcut("]", modifiers: .command)
@@ -195,10 +200,15 @@ private struct WorkspaceRootView: View {
                     .background(Color.orange.opacity(0.14))
                 }
 
+                let paneCount = workspace.activeTab.root.allSessions.count
                 if workspace.activeTab.isPaneZoomed {
                     TerminalPaneContainerView(
                         session: workspace.activeTab.focusedSession,
                         isFocusedPane: true,
+                        paneCount: paneCount,
+                        isPaneZoomed: true,
+                        onToggleZoom: { workspace.toggleActivePaneZoom() },
+                        onClosePane: { workspace.closePane(workspace.activeTab.focusedPaneID) },
                         onFocused: {},
                         onSaveSnippet: { block in
                             workspace.snippetStore.saveFromCommand(block.command) != nil
@@ -209,8 +219,16 @@ private struct WorkspaceRootView: View {
                     SplitNodeContainerView(
                         node: workspace.activeTab.root,
                         focusedPaneID: workspace.activeTab.focusedPaneID,
+                        paneCount: paneCount,
+                        isPaneZoomed: workspace.activeTab.isPaneZoomed,
                         onFocusPane: { id in
                             workspace.activeTab.focusedPaneID = id
+                        },
+                        onToggleZoom: {
+                            workspace.toggleActivePaneZoom()
+                        },
+                        onClosePane: { id in
+                            workspace.closePane(id)
                         },
                         onSaveSnippet: { block in
                             workspace.snippetStore.saveFromCommand(block.command) != nil
@@ -286,23 +304,63 @@ private struct WorkspaceRootView: View {
                 .buttonStyle(.plain)
                 .help("打开命令面板与常用片段 (⌘⇧P)")
 
-                Button {
-                    showBastionSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.green)
-                        Text("堡垒机")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                if workspace.bastionStore.profiles.isEmpty {
+                    Button {
+                        showBastionSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.green)
+                            Text("堡垒机")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.07), in: Capsule())
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.07), in: Capsule())
+                    .buttonStyle(.plain)
+                    .help("堡垒机 / JumpServer 连接管理 (⌘G)")
+                } else {
+                    Menu {
+                        Section("一键直连堡垒机") {
+                            ForEach(workspace.bastionStore.profiles) { profile in
+                                Button {
+                                    workspace.connectBastion(profile)
+                                } label: {
+                                    Label(
+                                        "\(profile.name.isEmpty ? profile.host : profile.name) (\(profile.username)@\(profile.host))",
+                                        systemImage: "shield.lefthalf.filled"
+                                    )
+                                }
+                            }
+                        }
+
+                        Divider()
+
+                        Button {
+                            showBastionSheet = true
+                        } label: {
+                            Label("管理 / 编辑 / 导入 ~/.ssh/config (⌘G)…", systemImage: "slider.horizontal.3")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.green)
+                            Text("堡垒机")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.07), in: Capsule())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("快速连接堡垒机或管理配置 (⌘G)")
                 }
-                .buttonStyle(.plain)
-                .help("堡垒机 / JumpServer 连接管理 (⌘G)")
 
                 Button {
                     workspace.splitActivePane(axis: .horizontal)
@@ -566,7 +624,11 @@ private struct WorkspaceRootView: View {
 private struct SplitNodeContainerView: View {
     let node: SplitNode
     let focusedPaneID: UUID
+    let paneCount: Int
+    let isPaneZoomed: Bool
     let onFocusPane: (UUID) -> Void
+    let onToggleZoom: () -> Void
+    let onClosePane: (UUID) -> Void
     let onSaveSnippet: (CommandBlock) -> Bool
 
     var body: some View {
@@ -575,6 +637,15 @@ private struct SplitNodeContainerView: View {
             TerminalPaneContainerView(
                 session: session,
                 isFocusedPane: session.id == focusedPaneID,
+                paneCount: paneCount,
+                isPaneZoomed: isPaneZoomed,
+                onToggleZoom: {
+                    onFocusPane(session.id)
+                    onToggleZoom()
+                },
+                onClosePane: {
+                    onClosePane(session.id)
+                },
                 onFocused: { onFocusPane(session.id) },
                 onSaveSnippet: onSaveSnippet
             )
@@ -591,13 +662,49 @@ private struct SplitNodeContainerView: View {
         case .split(_, let axis, let first, let second):
             if axis == .horizontal {
                 HSplitView {
-                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
-                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
+                    SplitNodeContainerView(
+                        node: first,
+                        focusedPaneID: focusedPaneID,
+                        paneCount: paneCount,
+                        isPaneZoomed: isPaneZoomed,
+                        onFocusPane: onFocusPane,
+                        onToggleZoom: onToggleZoom,
+                        onClosePane: onClosePane,
+                        onSaveSnippet: onSaveSnippet
+                    )
+                    SplitNodeContainerView(
+                        node: second,
+                        focusedPaneID: focusedPaneID,
+                        paneCount: paneCount,
+                        isPaneZoomed: isPaneZoomed,
+                        onFocusPane: onFocusPane,
+                        onToggleZoom: onToggleZoom,
+                        onClosePane: onClosePane,
+                        onSaveSnippet: onSaveSnippet
+                    )
                 }
             } else {
                 VSplitView {
-                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
-                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
+                    SplitNodeContainerView(
+                        node: first,
+                        focusedPaneID: focusedPaneID,
+                        paneCount: paneCount,
+                        isPaneZoomed: isPaneZoomed,
+                        onFocusPane: onFocusPane,
+                        onToggleZoom: onToggleZoom,
+                        onClosePane: onClosePane,
+                        onSaveSnippet: onSaveSnippet
+                    )
+                    SplitNodeContainerView(
+                        node: second,
+                        focusedPaneID: focusedPaneID,
+                        paneCount: paneCount,
+                        isPaneZoomed: isPaneZoomed,
+                        onFocusPane: onFocusPane,
+                        onToggleZoom: onToggleZoom,
+                        onClosePane: onClosePane,
+                        onSaveSnippet: onSaveSnippet
+                    )
                 }
             }
         }
@@ -607,11 +714,21 @@ private struct SplitNodeContainerView: View {
 private struct TerminalPaneContainerView: View {
     @Bindable var session: TerminalSessionController
     let isFocusedPane: Bool
+    let paneCount: Int
+    let isPaneZoomed: Bool
+    let onToggleZoom: () -> Void
+    let onClosePane: () -> Void
     let onFocused: () -> Void
     let onSaveSnippet: (CommandBlock) -> Bool
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        VStack(spacing: 0) {
+            if paneCount > 1 {
+                paneMiniHeader
+                Divider().opacity(0.14)
+            }
+
+            ZStack(alignment: .topTrailing) {
             // Raw PTY canvas (automatically active for SSH / JumpServer / password / TUI / Classic mode)
             VStack(spacing: 0) {
                 if session.shouldShowRawTerminal, let promptBannerKind = session.detectedBastionPrompt {
@@ -660,6 +777,64 @@ private struct TerminalPaneContainerView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        }
+    }
+
+    private var paneMiniHeader: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(isFocusedPane ? Color.blue : Color.gray.opacity(0.45))
+                .frame(width: 6, height: 6)
+
+            Text(paneTitle)
+                .font(.system(size: 10.5, weight: isFocusedPane ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(isFocusedPane ? .primary : .secondary)
+                .lineLimit(1)
+
+            if let git = session.gitStatus, session.activeBastionProfile == nil {
+                Text(git.branch + (git.isDirty ? "*" : ""))
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(git.isDirty ? Color.orange : Color.green)
+            }
+
+            Spacer()
+
+            Button(action: onToggleZoom) {
+                Image(systemName: isPaneZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(isPaneZoomed ? Color.blue : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(isPaneZoomed ? "还原分屏 (⌘⇧M)" : "最大化窗格 (⌘⇧M)")
+
+            Button(action: onClosePane) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("关闭此窗格")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(Color.white.opacity(isFocusedPane ? 0.055 : 0.02))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onFocused()
+        }
+    }
+
+    private var paneTitle: String {
+        if let profile = session.activeBastionProfile {
+            return "SSH · \(profile.name.isEmpty ? profile.host : profile.name)"
+        }
+        let dir = session.blockStore.currentDirectory
+        let home = NSHomeDirectory()
+        if dir.hasPrefix(home) {
+            let suffix = dir.dropFirst(home.count)
+            return suffix.isEmpty ? "~" : "~" + suffix
+        }
+        return dir
     }
 }
 

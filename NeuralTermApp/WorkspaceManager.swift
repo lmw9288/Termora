@@ -263,17 +263,22 @@ final class WorkspaceStore {
     }
 
     func closeActivePane() {
+        closePane(activeTab.focusedPaneID)
+    }
+
+    func closePane(_ paneID: UUID) {
         let tab = activeTab
         let sessions = tab.root.allSessions
         if sessions.count <= 1 {
             closeTab(tab.id)
             return
         }
-        let targetID = tab.focusedPaneID
-        tab.sessionToShutdown(targetID)?.shutdown()
-        if let updated = tab.root.removing(targetID: targetID) {
+        tab.sessionToShutdown(paneID)?.shutdown()
+        if let updated = tab.root.removing(targetID: paneID) {
             tab.root = updated
-            tab.focusedPaneID = updated.allSessions.first!.id
+            if tab.root.session(withID: tab.focusedPaneID) == nil {
+                tab.focusedPaneID = updated.allSessions.first!.id
+            }
             if updated.allSessions.count <= 1 {
                 tab.isPaneZoomed = false
                 tab.isBroadcastInput = false
@@ -381,6 +386,15 @@ final class WorkspaceStore {
               let idx = sessions.firstIndex(where: { $0.id == tab.focusedPaneID }) else { return }
         let next = sessions[(idx + 1) % sessions.count]
         tab.focusedPaneID = next.id
+    }
+
+    func focusPreviousPane() {
+        let tab = activeTab
+        let sessions = tab.root.allSessions
+        guard sessions.count > 1,
+              let idx = sessions.firstIndex(where: { $0.id == tab.focusedPaneID }) else { return }
+        let prev = sessions[(idx - 1 + sessions.count) % sessions.count]
+        tab.focusedPaneID = prev.id
     }
 
     func selectTab(atOneBasedIndex index: Int) {
