@@ -10,6 +10,10 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
     /// Optional target host/keyword sent automatically once JumpServer `Opt>` menu appears.
     public var jumpServerTarget: String
     public var keepAliveSeconds: Int
+    /// Optional SSH ProxyJump (-J) host spec.
+    public var proxyJump: String
+    /// Optional SSH Local Port Forwarding (-L) specs (space/comma separated, e.g. `15432:10.0.1.5:5432`).
+    public var localForward: String
 
     public init(
         id: UUID = UUID(),
@@ -19,7 +23,9 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         username: String,
         identityFilePath: String = "",
         jumpServerTarget: String = "",
-        keepAliveSeconds: Int = 30
+        keepAliveSeconds: Int = 30,
+        proxyJump: String = "",
+        localForward: String = ""
     ) {
         self.id = id
         self.name = name
@@ -29,6 +35,22 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         self.identityFilePath = identityFilePath
         self.jumpServerTarget = jumpServerTarget
         self.keepAliveSeconds = keepAliveSeconds
+        self.proxyJump = proxyJump
+        self.localForward = localForward
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.host = try c.decode(String.self, forKey: .host)
+        self.port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        self.username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        self.identityFilePath = try c.decodeIfPresent(String.self, forKey: .identityFilePath) ?? ""
+        self.jumpServerTarget = try c.decodeIfPresent(String.self, forKey: .jumpServerTarget) ?? ""
+        self.keepAliveSeconds = try c.decodeIfPresent(Int.self, forKey: .keepAliveSeconds) ?? 30
+        self.proxyJump = try c.decodeIfPresent(String.self, forKey: .proxyJump) ?? ""
+        self.localForward = try c.decodeIfPresent(String.self, forKey: .localForward) ?? ""
     }
 
     public var sshCommandLine: String {
@@ -43,6 +65,17 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         let keyPath = identityFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !keyPath.isEmpty {
             parts.append("-i \(shellEscape(keyPath))")
+        }
+        let jump = proxyJump.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !jump.isEmpty {
+            parts.append("-J \(shellEscape(jump))")
+        }
+        let forwards = localForward
+            .components(separatedBy: CharacterSet(charactersIn: ", \t"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for spec in forwards {
+            parts.append("-L \(shellEscape(spec))")
         }
         let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)

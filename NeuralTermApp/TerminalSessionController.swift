@@ -571,6 +571,12 @@ final class TerminalSessionController: Identifiable {
         }
     }
 
+    func scrollToBottom() {
+        guard scrollOffset != 0 else { return }
+        scrollOffset = 0
+        renderRevision &+= 1
+    }
+
     // MARK: - Bastion Helpers
 
     func currentMFACode() -> TOTPGenerator.Code? {

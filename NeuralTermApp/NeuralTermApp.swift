@@ -750,6 +750,24 @@ private struct TerminalPaneContainerView: View {
                         onFocused: onFocused
                     )
 
+                    if session.shouldShowRawTerminal && session.scrollOffset > 0 && !session.isRawCommandOverlayOpen {
+                        HStack {
+                            Spacer()
+                            Button {
+                                session.scrollToBottom()
+                            } label: {
+                                Label("已向上回滚 \(session.scrollOffset) 行 · 回到底部", systemImage: "arrow.down.to.line")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.ultraThickMaterial, in: Capsule())
+                                    .overlay(Capsule().stroke(Color.blue.opacity(0.45), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(14)
+                    }
+
                     if session.shouldShowRawTerminal && session.isRawCommandOverlayOpen {
                         RawScreenAIOverlay(session: session)
                             .padding(16)
