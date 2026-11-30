@@ -1,0 +1,295 @@
+import Foundation
+import NeuralTermCore
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class BastionStore {
+    private enum Keys {
+        static let profiles = "neuralterm.bastion.profiles"
+    }
+
+    var profiles: [BastionProfile] = [] {
+        didSet { saveProfiles() }
+    }
+
+    private let keychain = KeychainStore(service: "com.neuralterm.app.bastion")
+
+    init() {
+        loadProfiles()
+    }
+
+    func password(for profileID: UUID) -> String {
+        keychain.read(account: "pwd.\(profileID.uuidString)") ?? ""
+    }
+
+    func setPassword(_ value: String, for profileID: UUID) {
+        let account = "pwd.\(profileID.uuidString)"
+        if value.isEmpty {
+            keychain.delete(account: account)
+        } else {
+            try? keychain.save(value, account: account)
+        }
+    }
+
+    func totpSecret(for profileID: UUID) -> String {
+        keychain.read(account: "totp.\(profileID.uuidString)") ?? ""
+    }
+
+    func setTOTPSecret(_ value: String, for profileID: UUID) {
+        let account = "totp.\(profileID.uuidString)"
+        if value.isEmpty {
+            keychain.delete(account: account)
+        } else {
+            try? keychain.save(value, account: account)
+        }
+    }
+
+    func deleteProfile(_ id: UUID) {
+        setPassword("", for: id)
+        setTOTPSecret("", for: id)
+        profiles.removeAll { $0.id == id }
+    }
+
+    func upsert(_ profile: BastionProfile, password: String, totpSecret: String) {
+        if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[idx] = profile
+        } else {
+            profiles.append(profile)
+        }
+        setPassword(password, for: profile.id)
+        setTOTPSecret(totpSecret, for: profile.id)
+    }
+
+    /// Finds any stored TOTP secret (preferring the active profile, otherwise first configured profile).
+    func bestAvailableTOTPSecret(preferredProfileID: UUID?) -> String? {
+        if let preferredProfileID {
+            let s = totpSecret(for: preferredProfileID)
+            if !s.isEmpty { return s }
+        }
+        for p in profiles {
+            let s = totpSecret(for: p.id)
+            if !s.isEmpty { return s }
+        }
+        return nil
+    }
+
+    private func loadProfiles() {
+        guard let data = UserDefaults.standard.data(forKey: Keys.profiles),
+              let decoded = try? JSONDecoder().decode([BastionProfile].self, from: data) else {
+            return
+        }
+        profiles = decoded
+    }
+
+    private func saveProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: Keys.profiles)
+        }
+    }
+}
+
+struct BastionProfilesSheet: View {
+    @Bindable var bastionStore: BastionStore
+    let onConnect: (BastionProfile) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var editingProfile: BastionProfile?
+    @State private var isCreatingNew = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("堡垒机 / JumpServer 连接管理", systemImage: "shield.lefthalf.filled")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Button {
+                    editingProfile = BastionProfile(name: "", host: "", username: "")
+                    isCreatingNew = true
+                } label: {
+                    Label("新建配置", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+
+            if bastionStore.profiles.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                    Text("尚未添加堡垒机配置")
+                        .font(.headline)
+                    Text("配置 JumpServer 地址、Keychain 密码和 MFA TOTP 密钥后，可一键直连并在验证时自动提示填入动态码。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 360)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, minHeight: 220)
+            } else {
+                List {
+                    ForEach(bastionStore.profiles) { profile in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(profile.name.isEmpty ? profile.host : profile.name)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    if !bastionStore.totpSecret(for: profile.id).isEmpty {
+                                        Text("MFA")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.blue.opacity(0.2), in: Capsule())
+                                            .foregroundStyle(.blue)
+                                    }
+                                    if !profile.jumpServerTarget.isEmpty {
+                                        Text("目标: \(profile.jumpServerTarget)")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.green.opacity(0.18), in: Capsule())
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                Text(profile.sshCommandLine)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+
+                            Button("编辑") {
+                                isCreatingNew = false
+                                editingProfile = profile
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("连接") {
+                                dismiss()
+                                onConnect(profile)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .onDelete { offsets in
+                        for index in offsets {
+                            bastionStore.deleteProfile(bastionStore.profiles[index].id)
+                        }
+                    }
+                }
+                .frame(minHeight: 220)
+            }
+
+            HStack {
+                Text("密码与 MFA 密钥均加密保存在 macOS Keychain 中。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("关闭") { dismiss() }
+            }
+        }
+        .padding(20)
+        .frame(width: 580)
+        .sheet(item: $editingProfile) { profile in
+            BastionProfileEditorSheet(
+                initialProfile: profile,
+                initialPassword: isCreatingNew ? "" : bastionStore.password(for: profile.id),
+                initialTOTPSecret: isCreatingNew ? "" : bastionStore.totpSecret(for: profile.id),
+                onSave: { updated, pwd, totp in
+                    bastionStore.upsert(updated, password: pwd, totpSecret: totp)
+                }
+            )
+        }
+    }
+}
+
+private struct BastionProfileEditorSheet: View {
+    @State private var name: String
+    @State private var host: String
+    @State private var port: String
+    @State private var username: String
+    @State private var identityFilePath: String
+    @State private var jumpServerTarget: String
+    @State private var password: String
+    @State private var totpSecret: String
+    private let profileID: UUID
+    private let onSave: (BastionProfile, String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    init(
+        initialProfile: BastionProfile,
+        initialPassword: String,
+        initialTOTPSecret: String,
+        onSave: @escaping (BastionProfile, String, String) -> Void
+    ) {
+        self.profileID = initialProfile.id
+        _name = State(initialValue: initialProfile.name)
+        _host = State(initialValue: initialProfile.host)
+        _port = State(initialValue: String(initialProfile.port))
+        _username = State(initialValue: initialProfile.username)
+        _identityFilePath = State(initialValue: initialProfile.identityFilePath)
+        _jumpServerTarget = State(initialValue: initialProfile.jumpServerTarget)
+        _password = State(initialValue: initialPassword)
+        _totpSecret = State(initialValue: initialTOTPSecret)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("编辑堡垒机配置")
+                .font(.title3.weight(.semibold))
+
+            Form {
+                TextField("显示名称 (如: 生产 JumpServer)", text: $name)
+                TextField("主机地址 (Host / IP)", text: $host)
+                TextField("端口 (默认 22)", text: $port)
+                TextField("用户名 (Username)", text: $username)
+                TextField("私钥路径 (可选，如 ~/.ssh/id_ed25519)", text: $identityFilePath)
+                SecureField("登录密码 (可选，存入 Keychain)", text: $password)
+                SecureField("MFA / TOTP Secret 或 otpauth:// (可选)", text: $totpSecret)
+                TextField("Opt> 快捷目标资产 (可选，如 10.0.1.20)", text: $jumpServerTarget)
+            }
+            .formStyle(.grouped)
+
+            if !totpSecret.isEmpty, let preview = TOTPGenerator.generate(secretOrURI: totpSecret) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .foregroundStyle(.green)
+                    Text("动态码校验通过：\(preview.digits)（剩余 \(preview.remainingSeconds)s）")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("保存") {
+                    let parsedPort = Int(port) ?? 22
+                    let profile = BastionProfile(
+                        id: profileID,
+                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                        port: parsedPort > 0 ? parsedPort : 22,
+                        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                        identityFilePath: identityFilePath.trimmingCharacters(in: .whitespacesAndNewlines),
+                        jumpServerTarget: jumpServerTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    onSave(profile, password, totpSecret.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+    }
+}

@@ -33,6 +33,14 @@ int neural_pty_resize(
     uint16_t pixel_height
 );
 
+/// Queries live tty ECHO and ICANON flags from the PTY master descriptor.
+/// Returns 0 on success, -1 on failure.
+int neural_pty_query_termios(
+    int master_fd,
+    uint8_t *out_echo,
+    uint8_t *out_icanon
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 #include <util.h>
 
@@ -86,4 +87,26 @@ int neural_pty_resize(
     ws.ws_xpixel = pixel_width;
     ws.ws_ypixel = pixel_height;
     return ioctl(master_fd, TIOCSWINSZ, &ws);
+}
+
+int neural_pty_query_termios(
+    int master_fd,
+    uint8_t *out_echo,
+    uint8_t *out_icanon
+) {
+    if (master_fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    struct termios tio;
+    if (tcgetattr(master_fd, &tio) != 0) {
+        return -1;
+    }
+    if (out_echo != NULL) {
+        *out_echo = (tio.c_lflag & ECHO) ? 1 : 0;
+    }
+    if (out_icanon != NULL) {
+        *out_icanon = (tio.c_lflag & ICANON) ? 1 : 0;
+    }
+    return 0;
 }

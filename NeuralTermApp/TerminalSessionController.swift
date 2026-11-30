@@ -35,6 +35,7 @@ public final class AISettingsModel {
     private enum Keys {
         static let baseURL = "neuralterm.ai.baseURL"
         static let model = "neuralterm.ai.model"
+        static let defaultRawMode = "neuralterm.terminal.defaultRawMode"
         static let keychainAccount = "neuralterm.ai.apiKey"
     }
 
@@ -43,6 +44,9 @@ public final class AISettingsModel {
     }
     public var modelName: String {
         didSet { UserDefaults.standard.set(modelName, forKey: Keys.model) }
+    }
+    public var defaultRawMode: Bool {
+        didSet { UserDefaults.standard.set(defaultRawMode, forKey: Keys.defaultRawMode) }
     }
     public var apiKey: String {
         didSet {
@@ -59,6 +63,7 @@ public final class AISettingsModel {
     public init() {
         self.baseURLString = UserDefaults.standard.string(forKey: Keys.baseURL) ?? AIPreset.ollama.defaultBaseURL
         self.modelName = UserDefaults.standard.string(forKey: Keys.model) ?? AIPreset.ollama.defaultModel
+        self.defaultRawMode = UserDefaults.standard.bool(forKey: Keys.defaultRawMode)
         self.apiKey = keychain.read(account: Keys.keychainAccount) ?? ""
     }
 
@@ -97,6 +102,7 @@ final class TerminalSessionController: Identifiable {
     let emulator = TerminalEmulator(cols: 100, rows: 32)
     let blockStore: BlockStore
     let settings: AISettingsModel
+    let bastionStore: BastionStore
 
     var title: String = "NeuralTerm"
     var renderRevision: UInt64 = 0
@@ -104,9 +110,14 @@ final class TerminalSessionController: Identifiable {
     var isRunning: Bool = false
     var lastExitCode: Int32?
 
-    /// Toggle between Warp-style Block feed + modern Input Editor and Classic raw PTY canvas.
-    var isClassicRawMode: Bool = false
+    /// User manual mode override + automatic passthrough detection (ssh / termios ECHO=0 / ICANON=0 / AltScreen).
+    var isClassicRawMode: Bool
+    var isAutoPassthroughActive: Bool = false
     var gitStatus: GitRepoStatus?
+
+    // Bastion / JumpServer session state
+    var activeBastionProfile: BastionProfile?
+    var detectedBastionPrompt: BastionPromptKind?
 
     // Modern Bottom Input Editor State
     var inputText: String = ""
@@ -115,10 +126,23 @@ final class TerminalSessionController: Identifiable {
     var draftBeforeHistory: String = ""
     var completionSuggestions: [String] = []
 
-    // Inline # AI generation state (inside Input Editor)
+    // Inline # AI generation state (Block Mode)
     var isGeneratingInlineAI: Bool = false
     var inlineAIError: String?
     var lastRedactionCount: Int = 0
+
+    // Raw / Bastion Mode Floating Cmd+K AI Overlay
+    var isRawCommandOverlayOpen: Bool = false
+    var rawAIPromptText: String = ""
+    var rawGeneratedCommand: String = ""
+    var isGeneratingRawAI: Bool = false
+    var rawAIError: String?
+
+    // In-Terminal Search (Cmd+F)
+    var isSearchBarOpen: Bool = false
+    var searchQuery: String = ""
+    var searchMatches: [TerminalSearchMatch] = []
+    var activeSearchMatchIndex: Int = 0
 
     // Per-Block Inline Diagnosis
     var diagnoses: [UUID: BlockDiagnosisState] = [:]
@@ -130,10 +154,20 @@ final class TerminalSessionController: Identifiable {
     private var aiTask: Task<Void, Never>?
     private var gitRefreshTask: Task<Void, Never>?
     private var hasStarted = false
+    private var pendingAutoConnectBastion = false
 
-    init(settings: AISettingsModel, initialDirectory: String = NSHomeDirectory()) {
+    init(
+        settings: AISettingsModel,
+        bastionStore: BastionStore,
+        initialDirectory: String = NSHomeDirectory(),
+        bastionProfile: BastionProfile? = nil
+    ) {
         self.settings = settings
+        self.bastionStore = bastionStore
         self.initialDirectory = initialDirectory
+        self.activeBastionProfile = bastionProfile
+        self.isClassicRawMode = settings.defaultRawMode || (bastionProfile != nil)
+        self.pendingAutoConnectBastion = (bastionProfile != nil)
         self.blockStore = BlockStore(initialDirectory: initialDirectory)
         self.commandHistory = ShellEnvironmentHelper.loadZshHistory(limit: 200)
 
@@ -148,7 +182,7 @@ final class TerminalSessionController: Identifiable {
     }
 
     var shouldShowRawTerminal: Bool {
-        isClassicRawMode || blockStore.isAlternateScreenActive
+        isClassicRawMode || isAutoPassthroughActive || blockStore.isAlternateScreenActive || activeBastionProfile != nil
     }
 
     var isCommandCurrentlyExecuting: Bool {
@@ -170,9 +204,20 @@ final class TerminalSessionController: Identifiable {
         pty.terminate()
         blockStore.clear()
         diagnoses.removeAll()
+        detectedBastionPrompt = nil
+        isAutoPassthroughActive = false
         scrollOffset = 0
+        if activeBastionProfile != nil {
+            pendingAutoConnectBastion = true
+        }
         launchShell(cols: cols, rows: rows)
         refreshGitStatus()
+    }
+
+    func reconnectBastion() {
+        guard let profile = activeBastionProfile else { return }
+        detectedBastionPrompt = nil
+        sendInput("\(profile.sshCommandLine)\r")
     }
 
     func shutdown() {
@@ -194,6 +239,9 @@ final class TerminalSessionController: Identifiable {
                     guard let self else { return }
                     self.emulator.feed(data)
                     let events = self.scanner.process(data)
+                    let termiosState = self.pty.queryTermiosState()
+                    let screenTail = self.emulator.recentPlainText(maxLines: 8)
+
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         if !events.isEmpty {
@@ -204,6 +252,7 @@ final class TerminalSessionController: Identifiable {
                                 self.refreshGitStatus()
                             }
                         }
+                        self.updatePassthroughAndBastionState(termios: termiosState, screenTail: screenTail)
                         self.scrollOffset = 0
                         self.renderRevision &+= 1
                     }
@@ -211,14 +260,45 @@ final class TerminalSessionController: Identifiable {
                 onExit: { [weak self] code in
                     Task { @MainActor [weak self] in
                         self?.isRunning = false
+                        self?.isAutoPassthroughActive = false
                         self?.lastExitCode = code
                         self?.renderRevision &+= 1
                     }
                 }
             )
+
+            if pendingAutoConnectBastion, let profile = activeBastionProfile {
+                pendingAutoConnectBastion = false
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    self?.sendInput("\(profile.sshCommandLine)\r")
+                }
+            }
         } catch {
             isRunning = false
             inlineAIError = error.localizedDescription
+        }
+    }
+
+    private func updatePassthroughAndBastionState(
+        termios: (echo: Bool, canonical: Bool)?,
+        screenTail: String
+    ) {
+        let isInteractiveTermios = termios.map { !$0.echo || !$0.canonical } ?? false
+        let isInteractiveCommand: Bool = {
+            guard let active = blockStore.activeBlock, active.isRunning else { return false }
+            return InteractiveCommandClassifier.isInteractiveOrRemote(active.command)
+        }()
+
+        let nextPassthrough = blockStore.isAlternateScreenActive || isInteractiveTermios || isInteractiveCommand
+        if nextPassthrough != isAutoPassthroughActive {
+            isAutoPassthroughActive = nextPassthrough
+        }
+
+        if shouldShowRawTerminal {
+            detectedBastionPrompt = BastionPromptDetector.detect(in: screenTail)
+        } else {
+            detectedBastionPrompt = nil
         }
     }
 
@@ -264,6 +344,74 @@ final class TerminalSessionController: Identifiable {
         }
     }
 
+    // MARK: - Bastion Helpers
+
+    func currentMFACode() -> TOTPGenerator.Code? {
+        guard let secret = bastionStore.bestAvailableTOTPSecret(preferredProfileID: activeBastionProfile?.id) else {
+            return nil
+        }
+        return TOTPGenerator.generate(secretOrURI: secret)
+    }
+
+    func sendCurrentMFACode() {
+        guard let code = currentMFACode() else { return }
+        sendInput("\(code.digits)\r")
+        detectedBastionPrompt = nil
+    }
+
+    func savedBastionPassword() -> String? {
+        guard let id = activeBastionProfile?.id else { return nil }
+        let pwd = bastionStore.password(for: id)
+        return pwd.isEmpty ? nil : pwd
+    }
+
+    func sendSavedBastionPassword() {
+        guard let pwd = savedBastionPassword() else { return }
+        sendInput("\(pwd)\r")
+        detectedBastionPrompt = nil
+    }
+
+    func sendJumpServerTarget() {
+        guard let target = activeBastionProfile?.jumpServerTarget, !target.isEmpty else { return }
+        sendInput("\(target)\r")
+        detectedBastionPrompt = nil
+    }
+
+    // MARK: - Search (Cmd+F)
+
+    func updateSearch(query: String) {
+        searchQuery = query
+        searchMatches = emulator.search(query: query)
+        activeSearchMatchIndex = searchMatches.isEmpty ? 0 : searchMatches.count - 1
+        jumpToActiveSearchMatch()
+    }
+
+    func nextSearchMatch(forward: Bool) {
+        guard !searchMatches.isEmpty else { return }
+        if forward {
+            activeSearchMatchIndex = (activeSearchMatchIndex + 1) % searchMatches.count
+        } else {
+            activeSearchMatchIndex = (activeSearchMatchIndex - 1 + searchMatches.count) % searchMatches.count
+        }
+        jumpToActiveSearchMatch()
+    }
+
+    func closeSearch() {
+        isSearchBarOpen = false
+        searchQuery = ""
+        searchMatches = []
+        renderRevision &+= 1
+    }
+
+    private func jumpToActiveSearchMatch() {
+        guard searchMatches.indices.contains(activeSearchMatchIndex) else {
+            renderRevision &+= 1
+            return
+        }
+        scrollOffset = searchMatches[activeSearchMatchIndex].requiredScrollOffset
+        renderRevision &+= 1
+    }
+
     // MARK: - Modern Input Editor Actions
 
     func submitInputEditor() {
@@ -298,6 +446,9 @@ final class TerminalSessionController: Identifiable {
         }
         if commandHistory.last != cmd {
             commandHistory.append(cmd)
+        }
+        if InteractiveCommandClassifier.isInteractiveOrRemote(cmd) {
+            isAutoPassthroughActive = true
         }
         sendInput("\(cmd)\r")
     }
@@ -347,9 +498,14 @@ final class TerminalSessionController: Identifiable {
         completionSuggestions.removeAll()
     }
 
-    func activateInlineAIHelper() {
-        if !inputText.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
-            inputText = "# " + inputText
+    func activateAIHelper() {
+        if shouldShowRawTerminal {
+            isRawCommandOverlayOpen.toggle()
+            rawAIError = nil
+        } else {
+            if !inputText.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+                inputText = "# " + inputText
+            }
         }
     }
 
@@ -393,6 +549,64 @@ final class TerminalSessionController: Identifiable {
             }
             self.isGeneratingInlineAI = false
         }
+    }
+
+    /// Generates a command using live screen + scrollback context when inside SSH / JumpServer / Raw mode.
+    func generateRawScreenCommand() {
+        let prompt = rawAIPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+        guard let provider = settings.makeProvider() else {
+            rawAIError = "无效的 LLM Base URL，请点击右上角模型设置检查。"
+            return
+        }
+
+        aiTask?.cancel()
+        rawGeneratedCommand = ""
+        rawAIError = nil
+        isGeneratingRawAI = true
+
+        let screenSnapshotText = emulator.recentPlainText(maxLines: 90)
+        let syntheticScreenBlock = CommandBlock(
+            command: activeBastionProfile?.sshCommandLine ?? "(active interactive/SSH screen)",
+            cwd: activeBastionProfile?.host ?? blockStore.currentDirectory,
+            output: screenSnapshotText,
+            exitCode: nil,
+            isRunning: true
+        )
+
+        let context = contextBuilder.build(
+            currentDirectory: activeBastionProfile?.host ?? blockStore.currentDirectory,
+            gitStatus: activeBastionProfile == nil ? gitStatus : nil,
+            blocks: [syntheticScreenBlock],
+            targetBlock: syntheticScreenBlock
+        )
+        lastRedactionCount = context.redactionCount
+
+        aiTask = Task { [weak self] in
+            guard let self else { return }
+            var accumulated = ""
+            do {
+                for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
+                    if case .delta(let text) = chunk {
+                        accumulated += text
+                        self.rawGeneratedCommand = Self.stripCodeFences(accumulated)
+                    }
+                }
+                self.rawGeneratedCommand = Self.stripCodeFences(accumulated)
+            } catch is CancellationError {
+                // ignore
+            } catch {
+                self.rawAIError = error.localizedDescription
+            }
+            self.isGeneratingRawAI = false
+        }
+    }
+
+    func typeRawGeneratedCommand(execute: Bool) {
+        let cmd = Self.stripCodeFences(rawGeneratedCommand).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { return }
+        sendInput(execute ? "\(cmd)\r" : cmd)
+        isRawCommandOverlayOpen = false
     }
 
     func diagnose(block: CommandBlock) {

@@ -129,6 +129,19 @@ public final class PTYSession: @unchecked Sendable {
         _ = neural_pty_resize(fd, cols, rows, pixelWidth, pixelHeight)
     }
 
+    /// Queries the live tty flags (`echo`, `canonical`) so the UI can detect password prompts
+    /// or interactive menus (such as JumpServer / ssh / fzf) that do not enter Alternate Screen.
+    public func queryTermiosState() -> (echo: Bool, canonical: Bool)? {
+        lock.lock()
+        let fd = masterFD
+        lock.unlock()
+        guard fd >= 0 else { return nil }
+        var echo: UInt8 = 1
+        var icanon: UInt8 = 1
+        guard neural_pty_query_termios(fd, &echo, &icanon) == 0 else { return nil }
+        return (echo != 0, icanon != 0)
+    }
+
     public func terminate() {
         lock.lock()
         let pid = childPID

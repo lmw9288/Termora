@@ -1,0 +1,51 @@
+import Foundation
+import Testing
+@testable import NeuralTermCore
+
+@Suite("Bastion & VT Enhancement Tests")
+struct BastionAndVTEnhancementTests {
+    @Test("TOTPGenerator matches RFC 6238 SHA1 test vector")
+    func totpRFCVector() {
+        // RFC 6238 Appendix B test secret "12345678901234567890" in Base32 = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        let t59 = Date(timeIntervalSince1970: 59)
+        let code = TOTPGenerator.generate(secretOrURI: "otpauth://totp/JumpServer?secret=\(secret)&digits=8&period=30", at: t59)
+        #expect(code?.digits == "94287082")
+        #expect(code?.remainingSeconds == 1)
+    }
+
+    @Test("BastionPromptDetector identifies MFA, Password, Opt> menu, and disconnects")
+    func promptDetection() {
+        #expect(BastionPromptDetector.detect(in: "Please input [MFA auth]: ") == .mfa)
+        #expect(BastionPromptDetector.detect(in: "admin@jump.corp's password:") == .password)
+        #expect(BastionPromptDetector.detect(in: "Page: 1/3\nOpt> ") == .jumpServerMenu)
+        #expect(BastionPromptDetector.detect(in: "Connection to jump.corp closed.") == .disconnected)
+    }
+
+    @Test("InteractiveCommandClassifier catches ssh, tmux, kubectl exec, and ignores ls")
+    func interactiveClassification() {
+        #expect(InteractiveCommandClassifier.isInteractiveOrRemote("ssh -p 2222 ops@jump.example.com"))
+        #expect(InteractiveCommandClassifier.isInteractiveOrRemote("kubectl exec -it pod-1 -- bash"))
+        #expect(!InteractiveCommandClassifier.isInteractiveOrRemote("ls -la"))
+        #expect(!InteractiveCommandClassifier.isInteractiveOrRemote("git status"))
+    }
+
+    @Test("TerminalEmulator decodes DEC Special Graphics box-drawing and supports search")
+    func decBoxDrawingAndSearch() {
+        let emu = TerminalEmulator(cols: 20, rows: 4)
+        emu.feed(Data("\u{1B}(0lqqqk\u{1B}(B\r\nJumpServer Opt>".utf8))
+
+        let snap = emu.snapshot()
+        let line0 = snap.visibleRows[0].prefix(5).map { String($0.character) }.joined()
+        #expect(line0 == "┌───┐")
+
+        let plain = emu.recentPlainText(maxLines: 10)
+        #expect(plain.contains("┌───┐"))
+        #expect(plain.contains("JumpServer Opt>"))
+
+        let hits = emu.search(query: "JumpServer")
+        #expect(hits.count == 1)
+        #expect(hits[0].totalRow == 1)
+        #expect(hits[0].col == 0)
+    }
+}

@@ -1,0 +1,139 @@
+import Foundation
+
+public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var host: String
+    public var port: Int
+    public var username: String
+    public var identityFilePath: String
+    /// Optional target host/keyword sent automatically once JumpServer `Opt>` menu appears.
+    public var jumpServerTarget: String
+    public var keepAliveSeconds: Int
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        host: String,
+        port: Int = 22,
+        username: String,
+        identityFilePath: String = "",
+        jumpServerTarget: String = "",
+        keepAliveSeconds: Int = 30
+    ) {
+        self.id = id
+        self.name = name
+        self.host = host
+        self.port = port
+        self.username = username
+        self.identityFilePath = identityFilePath
+        self.jumpServerTarget = jumpServerTarget
+        self.keepAliveSeconds = keepAliveSeconds
+    }
+
+    public var sshCommandLine: String {
+        var parts: [String] = ["ssh"]
+        if keepAliveSeconds > 0 {
+            parts.append("-o ServerAliveInterval=\(keepAliveSeconds)")
+            parts.append("-o ServerAliveCountMax=3")
+        }
+        if port != 22 {
+            parts.append("-p \(port)")
+        }
+        let keyPath = identityFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !keyPath.isEmpty {
+            parts.append("-i \(shellEscape(keyPath))")
+        }
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if user.isEmpty {
+            parts.append(shellEscape(targetHost))
+        } else {
+            parts.append(shellEscape("\(user)@\(targetHost)"))
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func shellEscape(_ s: String) -> String {
+        if s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil && !s.contains("'") {
+            return s
+        }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+public enum BastionPromptKind: Equatable, Sendable {
+    case mfa
+    case password
+    case jumpServerMenu
+    case disconnected
+}
+
+/// Detects JumpServer / SSH interactive prompt stages from stripped PTY text tails.
+public enum BastionPromptDetector {
+    public static func detect(in recentText: String) -> BastionPromptKind? {
+        let lines = recentText.components(separatedBy: .newlines)
+        let tail = lines.suffix(6).joined(separator: "\n").lowercased()
+        let lastLine = (lines.last ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if lastLine.contains("[mfa auth]")
+            || lastLine.contains("verification code")
+            || lastLine.contains("otp")
+            || lastLine.contains("authenticator")
+            || lastLine.contains("动态码")
+            || lastLine.contains("验证码") {
+            return .mfa
+        }
+
+        if lastLine.hasSuffix("password:") || lastLine.contains("password:") || lastLine.hasSuffix("密码:") {
+            return .password
+        }
+
+        if lastLine.hasPrefix("opt>") || tail.contains("请输入您要连接的资产") || tail.contains("enter your choice") {
+            return .jumpServerMenu
+        }
+
+        if tail.contains("connection to ") && tail.contains(" closed")
+            || tail.contains("broken pipe")
+            || tail.contains("connection reset by peer") {
+            return .disconnected
+        }
+
+        return nil
+    }
+}
+
+/// Heuristic list of interactive/remote commands that should immediately enter Raw Passthrough Mode
+/// even before Alternate Screen or termios flags change.
+public enum InteractiveCommandClassifier {
+    private static let interactiveCommands: Set<String> = [
+        "ssh", "sftp", "scp", "mosh", "telnet", "nc", "socat",
+        "tmux", "screen", "byobu",
+        "vim", "nvim", "vi", "nano", "emacs", "micro",
+        "htop", "btop", "top", "less", "more", "man",
+        "fzf", "lazygit", "tig", "ranger", "yazi", "mc",
+        "python", "python3", "ipython", "node", "irb", "ghci",
+        "mysql", "psql", "sqlite3", "redis-cli", "mongosh",
+        "claude", "codex", "opencode", "kimi"
+    ]
+
+    public static func isInteractiveOrRemote(_ commandLine: String) -> Bool {
+        let trimmed = commandLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        // Strip leading env assignments like FOO=bar ssh ...
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        for token in tokens {
+            if token.contains("=") && !token.hasPrefix("-") { continue }
+            let binary = (token as NSString).lastPathComponent
+            if interactiveCommands.contains(binary) {
+                return true
+            }
+            if binary == "docker" || binary == "podman" || binary == "kubectl" {
+                return tokens.contains("exec") || tokens.contains("attach") || tokens.contains("run")
+            }
+            return false
+        }
+        return false
+    }
+}

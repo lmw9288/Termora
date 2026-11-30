@@ -1,4 +1,5 @@
 import Foundation
+import NeuralTermCore
 import Observation
 
 public enum SplitAxis: Sendable {
@@ -87,6 +88,9 @@ final class TerminalTab: Identifiable {
 
     var displayTitle: String {
         let session = focusedSession
+        if let bastion = session.activeBastionProfile {
+            return bastion.name.isEmpty ? bastion.host : bastion.name
+        }
         if let active = session.blockStore.activeBlock, active.isRunning, !active.command.isEmpty {
             return active.command
         }
@@ -101,11 +105,12 @@ final class TerminalTab: Identifiable {
 @Observable
 final class WorkspaceStore {
     let aiSettings = AISettingsModel()
+    let bastionStore = BastionStore()
     var tabs: [TerminalTab] = []
     var selectedTabID: UUID
 
     init() {
-        let firstSession = TerminalSessionController(settings: aiSettings)
+        let firstSession = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore)
         let firstTab = TerminalTab(initialSession: firstSession)
         self.tabs = [firstTab]
         self.selectedTabID = firstTab.id
@@ -121,7 +126,18 @@ final class WorkspaceStore {
 
     func newTab() {
         let cwd = activeSession.blockStore.currentDirectory
-        let session = TerminalSessionController(settings: aiSettings, initialDirectory: cwd)
+        let session = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
+        let tab = TerminalTab(initialSession: session)
+        tabs.append(tab)
+        selectedTabID = tab.id
+    }
+
+    func connectBastion(_ profile: BastionProfile) {
+        let session = TerminalSessionController(
+            settings: aiSettings,
+            bastionStore: bastionStore,
+            bastionProfile: profile
+        )
         let tab = TerminalTab(initialSession: session)
         tabs.append(tab)
         selectedTabID = tab.id
@@ -134,7 +150,7 @@ final class WorkspaceStore {
         }
         tabs.remove(at: idx)
         if tabs.isEmpty {
-            let fresh = TerminalTab(initialSession: TerminalSessionController(settings: aiSettings))
+            let fresh = TerminalTab(initialSession: TerminalSessionController(settings: aiSettings, bastionStore: bastionStore))
             tabs = [fresh]
             selectedTabID = fresh.id
         } else if selectedTabID == id {
@@ -145,7 +161,7 @@ final class WorkspaceStore {
     func splitActivePane(axis: SplitAxis) {
         let tab = activeTab
         let cwd = tab.focusedSession.blockStore.currentDirectory
-        let newSession = TerminalSessionController(settings: aiSettings, initialDirectory: cwd)
+        let newSession = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
         tab.root = tab.root.splitting(targetID: tab.focusedPaneID, axis: axis, newSession: newSession)
         tab.focusedPaneID = newSession.id
     }
