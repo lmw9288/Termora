@@ -42,6 +42,8 @@ struct BlockFeedView: View {
                             case .command(let block):
                                 InPlaceCommandBlockCard(
                                     block: block,
+                                    theme: session.settings.activeTheme,
+                                    fontSize: session.settings.fontSize,
                                     diagnosis: session.diagnoses[block.id],
                                     onCopyCommand: {
                                         copyToPasteboard(block.command)
@@ -170,6 +172,8 @@ struct BlockFeedView: View {
 
 private struct InPlaceCommandBlockCard: View {
     let block: CommandBlock
+    let theme: TerminalTheme
+    let fontSize: Double
     let diagnosis: BlockDiagnosisState?
     let onCopyCommand: () -> Void
     let onCopyOutput: () -> Void
@@ -215,7 +219,7 @@ private struct InPlaceCommandBlockCard: View {
             if !renderedLines.isEmpty {
                 let displayed = isExpanded ? renderedLines : Array(renderedLines.prefix(collapseThresholdLines))
                 Text(buildAttributedOutput(from: displayed))
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(.system(size: max(11, fontSize - 1), design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 2)
@@ -262,19 +266,21 @@ private struct InPlaceCommandBlockCard: View {
 
     private var blockBackground: Color {
         if block.isFailed {
-            return Color.red.opacity(0.055)
+            return Color.red.opacity(theme.isDark ? 0.07 : 0.08)
         }
-        return isHovered ? Color.white.opacity(0.045) : Color.white.opacity(0.028)
+        let s = theme.surface
+        return Color(red: s.r, green: s.g, blue: s.b, opacity: isHovered ? 0.65 : 0.42)
     }
 
     private var borderColor: Color {
         if block.isFailed {
-            return Color.red.opacity(0.28)
+            return Color.red.opacity(0.32)
         }
         if block.isRunning {
-            return Color.blue.opacity(0.35)
+            let a = theme.accent
+            return Color(red: a.r, green: a.g, blue: a.b, opacity: 0.45)
         }
-        return isHovered ? Color.white.opacity(0.14) : Color.white.opacity(0.06)
+        return (theme.isDark ? Color.white : Color.black).opacity(isHovered ? 0.16 : 0.08)
     }
 
     private var hoverToolbar: some View {
@@ -368,13 +374,13 @@ private struct InPlaceCommandBlockCard: View {
                 var attrStr = AttributedString(seg.text)
                 let isInverse = seg.attributes.contains(.inverse)
                 let fgColor = isInverse ? seg.bg : seg.fg
-                let rgba = fgColor.resolveRGBA(isForeground: !isInverse)
+                let rgba = fgColor.resolveRGBA(isForeground: !isInverse, theme: theme)
                 let alpha = seg.attributes.contains(.dim) ? 0.55 : 1.0
                 attrStr.foregroundColor = Color(red: rgba.r, green: rgba.g, blue: rgba.b, opacity: alpha)
 
                 if seg.bg != .defaultBackground || isInverse {
                     let bgColor = isInverse ? seg.fg : seg.bg
-                    let bgRGBA = bgColor.resolveRGBA(isForeground: isInverse)
+                    let bgRGBA = bgColor.resolveRGBA(isForeground: isInverse, theme: theme)
                     attrStr.backgroundColor = Color(red: bgRGBA.r, green: bgRGBA.g, blue: bgRGBA.b)
                 }
                 if seg.attributes.contains(.bold) {

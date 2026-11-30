@@ -14,6 +14,8 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: TerminalCanvasNSView, context: Context) {
         _ = session.renderRevision
+        _ = session.settings.selectedThemeID
+        _ = session.settings.windowOpacity
         if nsView.session.id != session.id {
             nsView.session = session
         }
@@ -181,8 +183,9 @@ final class TerminalCanvasNSView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // Transparent/translucent dark backdrop so Ghostty-style window vibrancy shines through
-        ctx.setFillColor(NSColor(red: 0.055, green: 0.07, blue: 0.095, alpha: 0.86).cgColor)
+        let theme = session.settings.activeTheme
+        let bg = theme.background
+        ctx.setFillColor(NSColor(red: bg.r, green: bg.g, blue: bg.b, alpha: session.settings.windowOpacity).cgColor)
         ctx.fill(bounds)
 
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
@@ -207,7 +210,8 @@ final class TerminalCanvasNSView: NSView {
                 )
 
                 if isCellSelected(row: r, col: c) {
-                    ctx.setFillColor(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.45).cgColor)
+                    let sel = theme.selection
+                    ctx.setFillColor(NSColor(red: sel.r, green: sel.g, blue: sel.b, alpha: sel.a).cgColor)
                     ctx.fill(rect)
                 } else if let matchColor = searchHighlightColor(absoluteRow: absoluteRow, col: c) {
                     ctx.setFillColor(matchColor)
@@ -216,7 +220,7 @@ final class TerminalCanvasNSView: NSView {
                     let isInverse = cell.attributes.contains(.inverse)
                     let effectiveBG = isInverse ? cell.fg : cell.bg
                     if effectiveBG != .defaultBackground || isInverse {
-                        let rgba = effectiveBG.resolveRGBA(isForeground: isInverse)
+                        let rgba = effectiveBG.resolveRGBA(isForeground: isInverse, theme: theme)
                         ctx.setFillColor(NSColor(red: rgba.r, green: rgba.g, blue: rgba.b, alpha: 1).cgColor)
                         ctx.fill(rect)
                     }
@@ -228,7 +232,8 @@ final class TerminalCanvasNSView: NSView {
         if snap.scrollOffset == 0 && snap.cursorVisible {
             let cx = paddingX + CGFloat(snap.cursor.col) * cellWidth
             let cy = paddingY + CGFloat(snap.cursor.row) * cellHeight
-            let cursorColor = NSColor(red: 0.42, green: 0.70, blue: 1.0, alpha: isFocused ? 0.82 : 0.30)
+            let cur = theme.cursor
+            let cursorColor = NSColor(red: cur.r, green: cur.g, blue: cur.b, alpha: isFocused ? 0.82 : 0.30)
 
             switch snap.cursorStyle {
             case .block:
@@ -255,7 +260,7 @@ final class TerminalCanvasNSView: NSView {
         // 3. Row-batched text runs (avoids 3000+ individual NSString.draw calls)
         for (r, rowCells) in snap.visibleRows.enumerated() {
             let yTop = paddingY + CGFloat(r) * cellHeight
-            drawRowRuns(rowCells, atY: yTop)
+            drawRowRuns(rowCells, atY: yTop, theme: theme)
         }
 
         // 4. IME Marked Text overlay
@@ -273,7 +278,7 @@ final class TerminalCanvasNSView: NSView {
         }
     }
 
-    private func drawRowRuns(_ rowCells: [TerminalCell], atY yTop: CGFloat) {
+    private func drawRowRuns(_ rowCells: [TerminalCell], atY yTop: CGFloat, theme: TerminalTheme) {
         var c = 0
         while c < rowCells.count {
             let cell = rowCells[c]
@@ -284,7 +289,7 @@ final class TerminalCanvasNSView: NSView {
 
             // Wide characters (CJK/Emoji) draw individually at their exact cell column so grid alignment stays pixel-locked
             if cell.width == 2 {
-                let attrs = attributesDict(for: cell)
+                let attrs = attributesDict(for: cell, theme: theme)
                 (String(cell.character) as NSString).draw(at: NSPoint(x: paddingX + CGFloat(c) * cellWidth, y: yTop + 1), withAttributes: attrs)
                 c += 1
                 continue
@@ -307,16 +312,16 @@ final class TerminalCanvasNSView: NSView {
                 }
             }
 
-            let attrs = attributesDict(for: cell)
+            let attrs = attributesDict(for: cell, theme: theme)
             let x = paddingX + CGFloat(startCol) * cellWidth
             (runText as NSString).draw(at: NSPoint(x: x, y: yTop + 1), withAttributes: attrs)
         }
     }
 
-    private func attributesDict(for cell: TerminalCell) -> [NSAttributedString.Key: Any] {
+    private func attributesDict(for cell: TerminalCell, theme: TerminalTheme) -> [NSAttributedString.Key: Any] {
         let isInverse = cell.attributes.contains(.inverse)
         let effectiveFG = isInverse ? cell.bg : cell.fg
-        var rgba = effectiveFG.resolveRGBA(isForeground: !isInverse)
+        var rgba = effectiveFG.resolveRGBA(isForeground: !isInverse, theme: theme)
         if cell.attributes.contains(.dim) {
             rgba = TerminalColor.RGBA(r: rgba.r, g: rgba.g, b: rgba.b, a: 0.55)
         }

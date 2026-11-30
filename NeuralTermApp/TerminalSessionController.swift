@@ -50,6 +50,8 @@ public final class AISettingsModel {
         static let cachedModels = "neuralterm.ai.cachedModels"
         static let defaultRawMode = "neuralterm.terminal.defaultRawMode"
         static let fontSize = "neuralterm.terminal.fontSize"
+        static let themeID = "neuralterm.terminal.themeID"
+        static let windowOpacity = "neuralterm.terminal.windowOpacity"
         static let keychainAccount = "neuralterm.ai.apiKey"
     }
 
@@ -61,6 +63,15 @@ public final class AISettingsModel {
     }
     public var fontSize: Double {
         didSet { UserDefaults.standard.set(fontSize, forKey: Keys.fontSize) }
+    }
+    public var selectedThemeID: String {
+        didSet { UserDefaults.standard.set(selectedThemeID, forKey: Keys.themeID) }
+    }
+    public var windowOpacity: Double {
+        didSet { UserDefaults.standard.set(windowOpacity, forKey: Keys.windowOpacity) }
+    }
+    public var activeTheme: TerminalTheme {
+        TerminalTheme.theme(withID: selectedThemeID)
     }
     public var defaultRawMode: Bool {
         didSet { UserDefaults.standard.set(defaultRawMode, forKey: Keys.defaultRawMode) }
@@ -93,6 +104,9 @@ public final class AISettingsModel {
         self.defaultRawMode = UserDefaults.standard.bool(forKey: Keys.defaultRawMode)
         let savedFontSize = UserDefaults.standard.double(forKey: Keys.fontSize)
         self.fontSize = savedFontSize > 8 ? savedFontSize : 13.5
+        self.selectedThemeID = UserDefaults.standard.string(forKey: Keys.themeID) ?? TerminalTheme.githubDark.id
+        let savedOpacity = UserDefaults.standard.object(forKey: Keys.windowOpacity) as? Double
+        self.windowOpacity = savedOpacity ?? 0.86
         self.apiKey = keychain.read(account: Keys.keychainAccount) ?? ""
         if let data = UserDefaults.standard.data(forKey: Keys.cachedModels),
            let decoded = try? JSONDecoder().decode([DiscoveredModel].self, from: data) {

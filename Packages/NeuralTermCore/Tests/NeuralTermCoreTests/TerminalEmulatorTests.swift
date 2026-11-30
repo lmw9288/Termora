@@ -53,4 +53,15 @@ struct TerminalEmulatorTests {
         let scrolledUp = emu.snapshot(scrollOffset: 1)
         #expect(scrolledUp.visibleRows[0][4].character == "1")
     }
+
+    @Test("Built-in TerminalThemes provide complete 16-color ANSI palettes and resolve defaults")
+    func builtInThemesResolveColors() {
+        #expect(TerminalTheme.builtInThemes.count >= 8)
+        for theme in TerminalTheme.builtInThemes {
+            #expect(theme.ansi16.count == 16)
+            #expect(TerminalColor.defaultForeground.resolveRGBA(isForeground: true, theme: theme) == theme.foreground)
+            #expect(TerminalColor.defaultBackground.resolveRGBA(isForeground: false, theme: theme) == theme.background)
+            #expect(TerminalColor.ansi16(1).resolveRGBA(isForeground: true, theme: theme) == theme.ansi16[1])
+        }
+    }
 }

@@ -7,7 +7,7 @@ public enum TerminalColor: Equatable, Hashable, Codable, Sendable {
     case ansi256(UInt8)
     case rgb(UInt8, UInt8, UInt8)
 
-    public struct RGBA: Equatable, Sendable {
+    public struct RGBA: Equatable, Hashable, Codable, Sendable {
         public let r: Double
         public let g: Double
         public let b: Double
@@ -20,24 +20,32 @@ public enum TerminalColor: Equatable, Hashable, Codable, Sendable {
             self.a = a
         }
 
-        public init(hex: UInt32) {
+        public init(hex: UInt32, alpha: Double = 1.0) {
             self.r = Double((hex >> 16) & 0xFF) / 255.0
             self.g = Double((hex >> 8) & 0xFF) / 255.0
             self.b = Double(hex & 0xFF) / 255.0
-            self.a = 1.0
+            self.a = alpha
         }
     }
 
-    /// Resolves this terminal color into an RGBA value using a modern dark palette.
-    public func resolveRGBA(isForeground: Bool) -> RGBA {
+    /// Resolves this terminal color into an RGBA value using the provided theme (defaults to GitHub Dark).
+    public func resolveRGBA(isForeground: Bool, theme: TerminalTheme = .githubDark) -> RGBA {
         switch self {
         case .defaultForeground:
-            return RGBA(hex: 0xE6EDF3)
+            return theme.foreground
         case .defaultBackground:
-            return RGBA(hex: 0x0D1117)
+            return theme.background
         case .ansi16(let idx):
-            return Self.ansi16Palette[Int(idx) & 0x0F]
+            let i = Int(idx) & 0x0F
+            if theme.ansi16.indices.contains(i) {
+                return theme.ansi16[i]
+            }
+            return Self.ansi16Palette[i]
         case .ansi256(let idx):
+            if idx < 16 {
+                let i = Int(idx)
+                return theme.ansi16.indices.contains(i) ? theme.ansi16[i] : Self.ansi16Palette[i]
+            }
             return Self.resolve256(idx)
         case .rgb(let r, let g, let b):
             return RGBA(r: Double(r) / 255.0, g: Double(g) / 255.0, b: Double(b) / 255.0)

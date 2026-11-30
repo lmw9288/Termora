@@ -15,7 +15,7 @@ struct NeuralTermApp: App {
                 showSettingsSheet: $showSettingsSheet,
                 showBastionSheet: $showBastionSheet
             )
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(workspace.aiSettings.activeTheme.isDark ? .dark : .light)
             .frame(minWidth: 860, minHeight: 560)
         }
         .windowStyle(.hiddenTitleBar)
@@ -130,11 +130,13 @@ private struct WorkspaceRootView: View {
     @Binding var showBastionSheet: Bool
 
     var body: some View {
+        let theme = workspace.aiSettings.activeTheme
+        let bg = theme.background
         ZStack {
             VisualEffectBackdrop(material: .underWindowBackground, blendingMode: .behindWindow)
                 .ignoresSafeArea()
 
-            Color(red: 0.04, green: 0.055, blue: 0.08, opacity: 0.72)
+            Color(red: bg.r, green: bg.g, blue: bg.b, opacity: workspace.aiSettings.windowOpacity)
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -251,6 +253,50 @@ private struct WorkspaceRootView: View {
                 }
                 .buttonStyle(.plain)
                 .help("切换 Block 模式 / 纯直通模式 (⌘\\)")
+
+                Menu {
+                    Section("终端配色主题") {
+                        ForEach(TerminalTheme.builtInThemes) { theme in
+                            Button {
+                                workspace.aiSettings.selectedThemeID = theme.id
+                            } label: {
+                                if workspace.aiSettings.selectedThemeID == theme.id {
+                                    Label(theme.name, systemImage: "checkmark")
+                                } else {
+                                    Text(theme.name)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        showSettingsSheet = true
+                    } label: {
+                        Label("预览主题与透明度…", systemImage: "paintpalette")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color(
+                                red: workspace.aiSettings.activeTheme.accent.r,
+                                green: workspace.aiSettings.activeTheme.accent.g,
+                                blue: workspace.aiSettings.activeTheme.accent.b
+                            ))
+                            .frame(width: 7, height: 7)
+                        Text(workspace.aiSettings.activeTheme.name)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.07), in: Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("切换终端配色主题")
 
                 Menu {
                     Section("快速切换模型") {
@@ -737,6 +783,39 @@ private struct AISettingsSheet: View {
             }
 
             Form {
+                Section("外观与配色主题") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                        ForEach(TerminalTheme.builtInThemes) { theme in
+                            ThemeSwatchCard(
+                                theme: theme,
+                                isSelected: settings.selectedThemeID == theme.id,
+                                onSelect: {
+                                    settings.selectedThemeID = theme.id
+                                }
+                            )
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    HStack {
+                        Text("窗口背景不透明度")
+                        Slider(value: $settings.windowOpacity, in: 0.65...1.0, step: 0.02)
+                        Text("\(Int(settings.windowOpacity * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 38, alignment: .trailing)
+                    }
+
+                    Stepper(value: $settings.fontSize, in: 10...24, step: 0.5) {
+                        HStack {
+                            Text("终端字号")
+                            Spacer()
+                            Text(String(format: "%.1f pt", settings.fontSize))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section("终端交互策略") {
                     Toggle("新建标签默认纯直通模式（重度 JumpServer/SSH 推荐）", isOn: $settings.defaultRawMode)
                 }
@@ -801,11 +880,57 @@ private struct AISettingsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 600, height: 640)
         .task {
             if settings.discoveredModels.isEmpty {
                 await settings.refreshModels()
             }
         }
+    }
+}
+
+private struct ThemeSwatchCard: View {
+    let theme: TerminalTheme
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    ForEach([1, 2, 3, 4, 5, 6], id: \.self) { idx in
+                        let c = theme.ansi16[idx]
+                        Circle()
+                            .fill(Color(red: c.r, green: c.g, blue: c.b))
+                            .frame(width: 8, height: 8)
+                    }
+                    Spacer()
+                }
+                Text(theme.name)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(Color(
+                        red: theme.foreground.r,
+                        green: theme.foreground.g,
+                        blue: theme.foreground.b
+                    ))
+                    .lineLimit(1)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color(red: theme.background.r, green: theme.background.g, blue: theme.background.b),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(
+                        isSelected
+                            ? Color(red: theme.accent.r, green: theme.accent.g, blue: theme.accent.b)
+                            : Color.gray.opacity(0.3),
+                        lineWidth: isSelected ? 2 : 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
