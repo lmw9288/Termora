@@ -141,10 +141,26 @@ struct ModernInputEditorView: View {
 
             // Native multi-line NSTextView editor
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: session.isInputAIMode ? "sparkles" : "chevron.right")
-                    .font(.system(size: 12, weight: .bold))
+                Button {
+                    session.toggleInputAIMode()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: session.isInputAIMode ? "sparkles" : "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(session.isInputAIMode ? "AI" : "Shell")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        (session.isInputAIMode ? Color.blue : Color.green).opacity(0.16),
+                        in: Capsule()
+                    )
                     .foregroundStyle(session.isInputAIMode ? Color.blue : Color.green)
-                    .padding(.top, 5)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 1)
+                .help("点击切换 AI / Shell 模式（也可直接输入 # 或按 ⌘K）")
 
                 CommandEditorRepresentable(
                     text: $session.inputText,
@@ -199,17 +215,6 @@ struct ModernInputEditorView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(session.isGeneratingInlineAI)
-                } else {
-                    Button {
-                        session.activateAIHelper()
-                    } label: {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .padding(5)
-                    }
-                    .buttonStyle(.plain)
-                    .help("用自然语言生成命令 (⌘K 或输入 #)")
                 }
             }
             .padding(.horizontal, 10)
