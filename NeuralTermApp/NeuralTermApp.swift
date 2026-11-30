@@ -215,8 +215,34 @@ private struct WorkspaceRootView: View {
                 .buttonStyle(.plain)
                 .help("切换 Block 模式 / 纯直通模式 (⌘\\)")
 
-                Button {
-                    showSettingsSheet = true
+                Menu {
+                    Section("快速切换模型") {
+                        ForEach(workspace.aiSettings.selectableModelIDs, id: \.self) { id in
+                            Button {
+                                workspace.aiSettings.modelName = id
+                            } label: {
+                                if workspace.aiSettings.modelName == id {
+                                    Label(id, systemImage: "checkmark")
+                                } else {
+                                    Text(id)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        Task { await workspace.aiSettings.refreshModels() }
+                    } label: {
+                        Label("刷新可用模型列表", systemImage: "arrow.clockwise")
+                    }
+
+                    Button {
+                        showSettingsSheet = true
+                    } label: {
+                        Label("AI 与终端设置…", systemImage: "slider.horizontal.3")
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
@@ -231,8 +257,9 @@ private struct WorkspaceRootView: View {
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.07), in: Capsule())
                 }
-                .buttonStyle(.plain)
-                .help("AI 与终端设置 (⌘,)")
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("快速切换 AI 模型或打开设置 (⌘,)")
             }
             .padding(.trailing, 10)
         }
@@ -643,19 +670,22 @@ private struct VisualEffectBackdrop: NSViewRepresentable {
 private struct AISettingsSheet: View {
     @Bindable var settings: AISettingsModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showManualModelInput = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("NeuralTerm 设置")
                 .font(.title3.weight(.semibold))
 
-            HStack(spacing: 8) {
-                ForEach(AIPreset.allCases) { preset in
-                    Button(preset.rawValue) {
-                        settings.applyPreset(preset)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(AIPreset.allCases) { preset in
+                        Button(preset.rawValue) {
+                            settings.applyPreset(preset)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
             }
 
@@ -663,16 +693,57 @@ private struct AISettingsSheet: View {
                 Section("终端交互策略") {
                     Toggle("新建标签默认纯直通模式（重度 JumpServer/SSH 推荐）", isOn: $settings.defaultRawMode)
                 }
+
                 Section("AI 模型接口") {
                     TextField("Base URL", text: $settings.baseURLString)
-                    TextField("Model", text: $settings.modelName)
-                    SecureField("API Key (存入 macOS Keychain)", text: $settings.apiKey)
+                    SecureField("API Key (存入 macOS Keychain，本地 Ollama 可留空)", text: $settings.apiKey)
+
+                    HStack(spacing: 8) {
+                        Picker("选择模型", selection: $settings.modelName) {
+                            ForEach(settings.selectableModelIDs, id: \.self) { modelID in
+                                Text(modelID).tag(modelID)
+                            }
+                        }
+
+                        Button {
+                            Task { await settings.refreshModels() }
+                        } label: {
+                            if settings.isLoadingModels {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("拉取列表", systemImage: "arrow.clockwise")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(settings.isLoadingModels)
+                    }
+
+                    if !settings.discoveredModels.isEmpty {
+                        Text("已从接口拉取 \(settings.discoveredModels.count) 个可用模型")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else if let error = settings.modelFetchError {
+                        Text("拉取提示（当前使用推荐列表）：\(error)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    } else {
+                        Text("点击「拉取列表」可自动读取当前接口或本地 Ollama 的全部模型。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    DisclosureGroup("使用未列出的自定义模型 ID", isExpanded: $showManualModelInput) {
+                        TextField("自定义模型 ID", text: $settings.modelName)
+                    }
+                    .font(.caption)
                 }
             }
             .formStyle(.grouped)
 
             HStack {
-                Text("支持 OpenAI 兼容接口或本地 Ollama。")
+                Text("支持 OpenAI 兼容接口（/v1/models）及本地 Ollama。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -683,6 +754,11 @@ private struct AISettingsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 520)
+        .frame(width: 560)
+        .task {
+            if settings.discoveredModels.isEmpty {
+                await settings.refreshModels()
+            }
+        }
     }
 }
