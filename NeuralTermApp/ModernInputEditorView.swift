@@ -7,9 +7,31 @@ struct ModernInputEditorView: View {
     let isFocusedPane: Bool
     let onFocused: () -> Void
 
+    @State private var showHistorySearch = false
+    @State private var historySearchQuery = ""
+    @State private var historySelectedIdx = 0
+    @FocusState private var historySearchFocused: Bool
+
+    private var filteredHistoryMatches: [String] {
+        var seen = Set<String>()
+        var unique: [String] = []
+        for cmd in session.commandHistory.reversed() {
+            let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            unique.append(trimmed)
+        }
+        let q = historySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return Array(unique.prefix(8)) }
+        return Array(unique.filter { $0.localizedCaseInsensitiveContains(q) }.prefix(8))
+    }
+
     var body: some View {
         let theme = session.settings.activeTheme
         VStack(alignment: .leading, spacing: 6) {
+            if showHistorySearch {
+                reverseHistorySearchOverlay(theme: theme)
+            }
+
             // Tab completion suggestions pill bar
             if !session.completionSuggestions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -101,9 +123,18 @@ struct ModernInputEditorView: View {
                             .foregroundStyle(.blue)
                     }
                 } else {
-                    Text(session.isInputAIMode ? "AI 模式 · 回车生成" : "# AI · ⇧↩ 换行 · Tab 补全")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(session.isInputAIMode ? Color.blue : Color.secondary)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            showHistorySearch.toggle()
+                            historySearchQuery = ""
+                            historySelectedIdx = 0
+                        }
+                    } label: {
+                        Text(session.isInputAIMode ? "AI 模式 · 回车生成" : "# AI · ⇧↩ 换行 · Tab 补全 · ^R 历史")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(session.isInputAIMode ? Color.blue : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 4)
@@ -119,7 +150,7 @@ struct ModernInputEditorView: View {
                     text: $session.inputText,
                     theme: session.settings.activeTheme,
                     fontSize: session.settings.fontSize,
-                    isFocusedPane: isFocusedPane && !session.shouldShowRawTerminal && !session.isSearchBarOpen,
+                    isFocusedPane: isFocusedPane && !session.shouldShowRawTerminal && !session.isSearchBarOpen && !showHistorySearch,
                     onFocused: onFocused,
                     onSubmit: {
                         session.submitInputEditor()
@@ -138,6 +169,13 @@ struct ModernInputEditorView: View {
                             session.sendInterrupt()
                         } else {
                             session.inputText = ""
+                        }
+                    },
+                    onCtrlR: {
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            showHistorySearch.toggle()
+                            historySearchQuery = session.inputText
+                            historySelectedIdx = 0
                         }
                     },
                     onPassthroughKey: { str in
@@ -216,6 +254,103 @@ struct ModernInputEditorView: View {
         return handled
     }
 
+    private func reverseHistorySearchOverlay(theme: TerminalTheme) -> some View {
+        let matches = filteredHistoryMatches
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.blue)
+                TextField("反向搜索历史命令 (↑↓ 选择 · ⏎ 填入 · ⌘⏎ 执行 · Esc 关闭)", text: $historySearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .focused($historySearchFocused)
+                    .onSubmit {
+                        if matches.indices.contains(historySelectedIdx) {
+                            let cmd = matches[historySelectedIdx]
+                            let runNow = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
+                            showHistorySearch = false
+                            if runNow {
+                                session.executeShellCommand(cmd)
+                            } else {
+                                session.inputText = cmd
+                            }
+                        }
+                    }
+
+                Button {
+                    showHistorySearch = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if matches.isEmpty {
+                Text("无匹配的历史命令")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(matches.enumerated()), id: \.offset) { idx, cmd in
+                        HStack(spacing: 6) {
+                            Text(idx == historySelectedIdx ? "❯" : " ")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.blue)
+                            Text(cmd)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(idx == historySelectedIdx ? Color.blue.opacity(0.18) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            showHistorySearch = false
+                            session.inputText = cmd
+                        }
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(red: theme.surface.r, green: theme.surface.g, blue: theme.surface.b, opacity: 0.94))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.blue.opacity(0.42), lineWidth: 1)
+        )
+        .onAppear {
+            historySearchFocused = true
+        }
+        .onChange(of: historySearchQuery) { _, _ in
+            historySelectedIdx = 0
+        }
+        .onKeyPress(.upArrow) {
+            guard !matches.isEmpty else { return .ignored }
+            historySelectedIdx = (historySelectedIdx - 1 + matches.count) % matches.count
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            guard !matches.isEmpty else { return .ignored }
+            historySelectedIdx = (historySelectedIdx + 1) % matches.count
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            showHistorySearch = false
+            return .handled
+        }
+    }
+
     private func abbreviateHome(_ path: String) -> String {
         let home = NSHomeDirectory()
         if path.hasPrefix(home) {
@@ -237,6 +372,7 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
     let onHistoryDown: () -> Void
     let onTabComplete: () -> Void
     let onCtrlC: () -> Void
+    let onCtrlR: () -> Void
     let onPassthroughKey: (String) -> Bool
 
     func makeCoordinator() -> Coordinator {
@@ -346,9 +482,15 @@ private final class CommandEditorNSTextView: NSTextView {
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        if flags == .control, let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "c" {
-            coordinator?.parent.onCtrlC()
-            return
+        if flags == .control, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            if chars == "c" {
+                coordinator?.parent.onCtrlC()
+                return
+            }
+            if chars == "r" {
+                coordinator?.parent.onCtrlR()
+                return
+            }
         }
 
         if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
