@@ -110,6 +110,7 @@ final class TerminalTab: Identifiable {
 final class WorkspaceStore {
     let aiSettings = AISettingsModel()
     let bastionStore = BastionStore()
+    let snippetStore = SnippetStore()
     var tabs: [TerminalTab] = []
     var selectedTabID: UUID
 

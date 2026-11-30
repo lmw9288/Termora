@@ -1,7 +1,13 @@
 import AppKit
 import CoreText
+import MetalKit
 import NeuralTermCore
 import SwiftUI
+
+private final class PassthroughMTKView: MTKView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var isFlipped: Bool { true }
+}
 
 struct TerminalCanvasRepresentable: NSViewRepresentable {
     let session: TerminalSessionController
@@ -65,6 +71,10 @@ final class TerminalCanvasNSView: NSView {
     private var selectionAnchor: GridPosition?
     private var selectionEnd: GridPosition?
 
+    // Metal GPU renderer (with transparent fallback to CGContext if unavailable)
+    private var metalView: PassthroughMTKView?
+    private var metalRenderer: MetalTerminalRenderer?
+
     init(session: TerminalSessionController, onFocused: @escaping () -> Void) {
         self.session = session
         self.onFocused = onFocused
@@ -81,6 +91,22 @@ final class TerminalCanvasNSView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         registerForDraggedTypes([.fileURL])
+
+        if let device = MTLCreateSystemDefaultDevice(),
+           let renderer = MetalTerminalRenderer(device: device) {
+            let mtk = PassthroughMTKView(frame: .zero, device: device)
+            mtk.autoresizingMask = [.width, .height]
+            mtk.isPaused = true
+            mtk.enableSetNeedsDisplay = true
+            mtk.colorPixelFormat = .bgra8Unorm
+            mtk.framebufferOnly = true
+            mtk.wantsLayer = true
+            mtk.layer?.isOpaque = false
+            mtk.delegate = self
+            addSubview(mtk)
+            self.metalView = mtk
+            self.metalRenderer = renderer
+        }
     }
 
     func updateFontIfNeeded(_ newSize: CGFloat) {
@@ -92,6 +118,7 @@ final class TerminalCanvasNSView: NSView {
         italicFont = metrics.italic
         cellWidth = metrics.cellWidth
         cellHeight = metrics.cellHeight
+        metalRenderer?.atlas.clear()
         let grid = computeGridSize()
         session.resize(
             cols: grid.cols,
@@ -99,7 +126,7 @@ final class TerminalCanvasNSView: NSView {
             pixelWidth: Int(max(0, bounds.width)),
             pixelHeight: Int(max(0, bounds.height))
         )
-        needsDisplay = true
+        triggerRedraw()
     }
 
     private static func buildFontMetrics(size: CGFloat) -> (base: NSFont, bold: NSFont, italic: NSFont, cellWidth: CGFloat, cellHeight: CGFloat) {
@@ -132,6 +159,18 @@ final class TerminalCanvasNSView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
 
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        triggerRedraw()
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        triggerRedraw()
+        return ok
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         ensureSessionStarted()
@@ -145,6 +184,7 @@ final class TerminalCanvasNSView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        metalView?.frame = NSRect(origin: .zero, size: newSize)
         let grid = computeGridSize()
         session.resize(
             cols: grid.cols,
@@ -152,13 +192,22 @@ final class TerminalCanvasNSView: NSView {
             pixelWidth: Int(max(0, newSize.width)),
             pixelHeight: Int(max(0, newSize.height))
         )
+        triggerRedraw()
+    }
+
+    private func triggerRedraw() {
+        if let metalView {
+            metalView.needsDisplay = true
+        } else {
+            needsDisplay = true
+        }
     }
 
     func scheduleCoalescedRedraw() {
         let now = CFAbsoluteTimeGetCurrent()
         if now - lastDrawTime >= 0.016 {
             lastDrawTime = now
-            needsDisplay = true
+            triggerRedraw()
             return
         }
         guard !redrawPending else { return }
@@ -167,7 +216,7 @@ final class TerminalCanvasNSView: NSView {
             guard let self else { return }
             self.redrawPending = false
             self.lastDrawTime = CFAbsoluteTimeGetCurrent()
-            self.needsDisplay = true
+            self.triggerRedraw()
         }
     }
 
@@ -179,9 +228,10 @@ final class TerminalCanvasNSView: NSView {
         return (cols, rows)
     }
 
-    // MARK: - Run-Batched Drawing
+    // MARK: - Run-Batched Drawing (CGContext Fallback)
 
     override func draw(_ dirtyRect: NSRect) {
+        guard metalRenderer == nil else { return }
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         let theme = session.settings.activeTheme
@@ -365,7 +415,7 @@ final class TerminalCanvasNSView: NSView {
         }
         selectionAnchor = pos
         selectionEnd = pos
-        needsDisplay = true
+        triggerRedraw()
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -430,7 +480,7 @@ final class TerminalCanvasNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         selectionEnd = gridPosition(for: convert(event.locationInWindow, from: nil))
-        needsDisplay = true
+        triggerRedraw()
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -466,6 +516,17 @@ final class TerminalCanvasNSView: NSView {
             if col >= match.col && col < match.col + match.length {
                 let isActive = (idx == session.activeSearchMatchIndex)
                 return NSColor.systemYellow.withAlphaComponent(isActive ? 0.55 : 0.25).cgColor
+            }
+        }
+        return nil
+    }
+
+    private func searchHighlightSIMDColor(absoluteRow: Int, col: Int) -> SIMD4<Float>? {
+        guard !session.searchMatches.isEmpty else { return nil }
+        for (idx, match) in session.searchMatches.enumerated() where match.totalRow == absoluteRow {
+            if col >= match.col && col < match.col + match.length {
+                let isActive = (idx == session.activeSearchMatchIndex)
+                return SIMD4<Float>(1.0, 0.84, 0.04, isActive ? 0.55 : 0.25)
             }
         }
         return nil
@@ -642,7 +703,7 @@ final class TerminalCanvasNSView: NSView {
         if !plain.isEmpty {
             session.sendInput(plain)
         }
-        needsDisplay = true
+        triggerRedraw()
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -656,13 +717,13 @@ final class TerminalCanvasNSView: NSView {
         markedRangeStorage = markedTextStorage.length > 0
             ? NSRange(location: 0, length: markedTextStorage.length)
             : NSRange(location: NSNotFound, length: 0)
-        needsDisplay = true
+        triggerRedraw()
     }
 
     func unmarkText() {
         markedTextStorage = NSMutableAttributedString()
         markedRangeStorage = NSRange(location: NSNotFound, length: 0)
-        needsDisplay = true
+        triggerRedraw()
     }
 
     func selectedRange() -> NSRange { selectedRangeStorage }
@@ -687,3 +748,36 @@ final class TerminalCanvasNSView: NSView {
 }
 
 extension TerminalCanvasNSView: @MainActor NSTextInputClient {}
+
+extension TerminalCanvasNSView: @MainActor MTKViewDelegate {
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        view.needsDisplay = true
+    }
+
+    func draw(in view: MTKView) {
+        guard let metalRenderer else { return }
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        let isFocused = (window?.firstResponder === self)
+        metalRenderer.render(
+            into: view,
+            snapshot: snap,
+            theme: session.settings.activeTheme,
+            windowOpacity: session.settings.windowOpacity,
+            cellWidth: cellWidth,
+            cellHeight: cellHeight,
+            paddingX: paddingX,
+            paddingY: paddingY,
+            baseFont: baseFont,
+            boldFont: boldFont,
+            italicFont: italicFont,
+            isFocused: isFocused,
+            markedText: markedTextStorage.string,
+            isSelected: { [weak self] r, c in
+                self?.isCellSelected(row: r, col: c) ?? false
+            },
+            searchHighlightColor: { [weak self] absRow, col in
+                self?.searchHighlightSIMDColor(absoluteRow: absRow, col: col)
+            }
+        )
+    }
+}

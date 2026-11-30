@@ -23,6 +23,9 @@ private enum UnifiedFeedItem: Identifiable {
 
 struct BlockFeedView: View {
     let session: TerminalSessionController
+    var onSaveSnippet: ((CommandBlock) -> Bool)? = nil
+
+    @State private var exportedRecently = false
 
     private var timelineItems: [UnifiedFeedItem] {
         let cmdItems = session.blockStore.blocks.map { UnifiedFeedItem.command($0) }
@@ -50,6 +53,37 @@ struct BlockFeedView: View {
                     if timelineItems.isEmpty {
                         welcomeHeader
                     } else {
+                        HStack(spacing: 8) {
+                            Text("共 \(timelineItems.count) 条记录")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+
+                            Spacer()
+
+                            Button {
+                                copyToPasteboard(session.exportSessionAsMarkdown())
+                                exportedRecently = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    exportedRecently = false
+                                }
+                            } label: {
+                                Label(
+                                    exportedRecently ? "已复制 Markdown ✓" : "导出 Markdown",
+                                    systemImage: exportedRecently ? "checkmark.circle.fill" : "doc.richtext"
+                                )
+                                .font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    (exportedRecently ? Color.green : Color.primary).opacity(exportedRecently ? 0.16 : 0.06),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(exportedRecently ? Color.green : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("导出当前会话命令、输出与 AI 诊断为 Markdown")
+                        }
+
                         ForEach(timelineItems) { item in
                             switch item {
                             case .command(let block):
@@ -75,6 +109,9 @@ struct BlockFeedView: View {
                                     },
                                     onFillSuggestedCommand: { cmd in
                                         session.inputText = cmd
+                                    },
+                                    onSaveSnippet: onSaveSnippet.map { handler in
+                                        { handler(block) }
                                     }
                                 )
                                 .id(block.id)
@@ -197,9 +234,11 @@ private struct InPlaceCommandBlockCard: View {
     let onDiagnose: () -> Void
     let onDismissDiagnosis: () -> Void
     let onFillSuggestedCommand: (String) -> Void
+    var onSaveSnippet: (() -> Bool)? = nil
 
     @State private var isHovered = false
     @State private var isExpanded = false
+    @State private var savedSnippetRecently = false
 
     private let collapseThresholdLines = 24
 
@@ -303,6 +342,24 @@ private struct InPlaceCommandBlockCard: View {
         HStack(spacing: 6) {
             if isHovered {
                 iconButton("terminal", help: "重新执行", action: onRerun)
+                if let onSaveSnippet, !block.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        if onSaveSnippet() {
+                            savedSnippetRecently = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                savedSnippetRecently = false
+                            }
+                        }
+                    } label: {
+                        Image(systemName: savedSnippetRecently ? "star.fill" : "star")
+                            .font(.system(size: 11))
+                            .foregroundStyle(savedSnippetRecently ? Color.orange : Color.secondary)
+                            .padding(4)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .help("收藏为命令片段 (可在 ⌘⇧P 中快速调用)")
+                }
                 iconButton("doc.on.doc", help: "复制命令", action: onCopyCommand)
                 if !block.output.isEmpty {
                     iconButton("doc.text", help: "复制输出", action: onCopyOutput)

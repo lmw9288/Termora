@@ -7,13 +7,15 @@ struct NeuralTermApp: App {
     @State private var workspace = WorkspaceStore()
     @State private var showSettingsSheet = false
     @State private var showBastionSheet = false
+    @State private var showCommandPalette = false
 
     var body: some Scene {
         WindowGroup(workspace.activeTab.displayTitle) {
             WorkspaceRootView(
                 workspace: workspace,
                 showSettingsSheet: $showSettingsSheet,
-                showBastionSheet: $showBastionSheet
+                showBastionSheet: $showBastionSheet,
+                showCommandPalette: $showCommandPalette
             )
             .preferredColorScheme(workspace.aiSettings.activeTheme.isDark ? .dark : .light)
             .frame(minWidth: 860, minHeight: 560)
@@ -28,6 +30,11 @@ struct NeuralTermApp: App {
             }
 
             CommandMenu("分屏与堡垒机") {
+                Button("命令面板与片段 (Command Palette)...") {
+                    showCommandPalette = true
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+
                 Button("堡垒机 / JumpServer 连接管理...") {
                     showBastionSheet = true
                 }
@@ -128,6 +135,7 @@ private struct WorkspaceRootView: View {
     @Bindable var workspace: WorkspaceStore
     @Binding var showSettingsSheet: Bool
     @Binding var showBastionSheet: Bool
+    @Binding var showCommandPalette: Bool
     @State private var renamingTab: TerminalTab?
     @State private var renameDraft = ""
 
@@ -150,6 +158,9 @@ private struct WorkspaceRootView: View {
                     focusedPaneID: workspace.activeTab.focusedPaneID,
                     onFocusPane: { id in
                         workspace.activeTab.focusedPaneID = id
+                    },
+                    onSaveSnippet: { block in
+                        workspace.snippetStore.saveFromCommand(block.command) != nil
                     }
                 )
             }
@@ -161,6 +172,13 @@ private struct WorkspaceRootView: View {
             BastionProfilesSheet(bastionStore: workspace.bastionStore) { profile in
                 workspace.connectBastion(profile)
             }
+        }
+        .sheet(isPresented: $showCommandPalette) {
+            CommandPaletteSheet(
+                workspace: workspace,
+                showSettingsSheet: $showSettingsSheet,
+                showBastionSheet: $showBastionSheet
+            )
         }
         .onChange(of: workspace.activeSession.shouldOpenAISettings) { _, open in
             if open {
@@ -196,6 +214,24 @@ private struct WorkspaceRootView: View {
             Spacer()
 
             HStack(spacing: 6) {
+                Button {
+                    showCommandPalette = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "command")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                        Text("命令面板")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.07), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("打开命令面板与常用片段 (⌘⇧P)")
+
                 Button {
                     showBastionSheet = true
                 } label: {
@@ -444,6 +480,7 @@ private struct SplitNodeContainerView: View {
     let node: SplitNode
     let focusedPaneID: UUID
     let onFocusPane: (UUID) -> Void
+    let onSaveSnippet: (CommandBlock) -> Bool
 
     var body: some View {
         switch node {
@@ -451,7 +488,8 @@ private struct SplitNodeContainerView: View {
             TerminalPaneContainerView(
                 session: session,
                 isFocusedPane: session.id == focusedPaneID,
-                onFocused: { onFocusPane(session.id) }
+                onFocused: { onFocusPane(session.id) },
+                onSaveSnippet: onSaveSnippet
             )
             .id(session.id)
             .overlay(
@@ -466,13 +504,13 @@ private struct SplitNodeContainerView: View {
         case .split(_, let axis, let first, let second):
             if axis == .horizontal {
                 HSplitView {
-                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
-                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
+                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
+                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
                 }
             } else {
                 VSplitView {
-                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
-                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane)
+                    SplitNodeContainerView(node: first, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
+                    SplitNodeContainerView(node: second, focusedPaneID: focusedPaneID, onFocusPane: onFocusPane, onSaveSnippet: onSaveSnippet)
                 }
             }
         }
@@ -483,6 +521,7 @@ private struct TerminalPaneContainerView: View {
     @Bindable var session: TerminalSessionController
     let isFocusedPane: Bool
     let onFocused: () -> Void
+    let onSaveSnippet: (CommandBlock) -> Bool
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -511,7 +550,7 @@ private struct TerminalPaneContainerView: View {
 
             if !session.shouldShowRawTerminal {
                 VStack(spacing: 0) {
-                    BlockFeedView(session: session)
+                    BlockFeedView(session: session, onSaveSnippet: onSaveSnippet)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                         .onTapGesture {

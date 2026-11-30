@@ -1072,4 +1072,99 @@ final class TerminalSessionController: Identifiable {
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Exports chronological command blocks, outputs, inline diagnoses, and AI responses as Markdown.
+    func exportSessionAsMarkdown() -> String {
+        enum ExportItem {
+            case block(CommandBlock)
+            case ai(AIAssistantBlock)
+            var date: Date {
+                switch self {
+                case .block(let b): return b.startedAt
+                case .ai(let a): return a.createdAt
+                }
+            }
+        }
+
+        let df = ISO8601DateFormatter()
+        var lines: [String] = []
+        lines.append("# NeuralTerm 会话记录")
+        lines.append("")
+        lines.append("- **导出时间**: \(df.string(from: Date()))")
+        lines.append("- **当前目录**: `\(blockStore.currentDirectory)`")
+        if let profile = activeBastionProfile {
+            lines.append("- **堡垒机**: \(profile.name) (`\(profile.username)@\(profile.host):\(profile.port)`)")
+        }
+        lines.append("")
+
+        let timeline = (blockStore.blocks.map { ExportItem.block($0) } + aiBlocks.map { ExportItem.ai($0) })
+            .sorted { $0.date < $1.date }
+
+        if timeline.isEmpty {
+            let rawText = emulator.recentPlainText(maxLines: 120)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawText.isEmpty {
+                lines.append("## 终端屏幕快照")
+                lines.append("")
+                lines.append("```text")
+                lines.append(rawText)
+                lines.append("```")
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        for item in timeline {
+            switch item {
+            case .block(let b):
+                let cmd = b.command.isEmpty ? "(command)" : b.command
+                lines.append("## `❯ \(cmd)`")
+                var meta = ["- **目录**: `\(b.cwd)`"]
+                if let dur = b.duration {
+                    meta.append("**耗时**: `\(String(format: "%.2fs", dur))`")
+                }
+                if let code = b.exitCode {
+                    meta.append("**退出码**: `\(code)`")
+                }
+                lines.append(meta.joined(separator: " | "))
+                lines.append("")
+                let cleanOut = b.output.trimmingCharacters(in: .newlines)
+                if !cleanOut.isEmpty {
+                    lines.append("```text")
+                    lines.append(cleanOut)
+                    lines.append("```")
+                    lines.append("")
+                }
+                if let diag = diagnoses[b.id] {
+                    let diagText = diag.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !diagText.isEmpty {
+                        lines.append("> **AI 诊断**")
+                        lines.append(">")
+                        for diagLine in diagText.components(separatedBy: .newlines) {
+                            lines.append("> \(diagLine)")
+                        }
+                        lines.append("")
+                    }
+                }
+
+            case .ai(let a):
+                lines.append("### AI 助手（\(a.modelName)）")
+                lines.append("")
+                lines.append("> \(a.prompt)")
+                lines.append("")
+                if !a.responseText.isEmpty {
+                    lines.append(a.responseText)
+                    lines.append("")
+                }
+                if !a.observations.isEmpty {
+                    lines.append("**已执行观察步骤 (\(a.observations.count))**:")
+                    lines.append("")
+                    for obs in a.observations {
+                        lines.append("- `\(obs.command)` (`exit \(obs.exitCode)`)")
+                    }
+                    lines.append("")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
 }
