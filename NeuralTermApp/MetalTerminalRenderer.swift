@@ -358,6 +358,26 @@ final class MetalTerminalRenderer {
             }
         }
 
+        // Scrollback thumb indicator on right edge when scrollback buffer has lines
+        if !snap.isAlternateScreen && snap.scrollbackCount > 0 {
+            let totalRows = Float(snap.scrollbackCount + snap.rows)
+            let thumbH = max(24.0, viewportH * (Float(snap.rows) / totalRows))
+            let maxScroll = max(1, snap.scrollbackCount)
+            let fraction = 1.0 - Float(snap.scrollOffset) / Float(maxScroll)
+            let thumbY = fraction * max(0, viewportH - thumbH)
+            let thumbColor: SIMD4<Float> = snap.scrollOffset > 0
+                ? SIMD4(0.35, 0.65, 1.0, 0.72)
+                : SIMD4(theme.isDark ? 1.0 : 0.0, theme.isDark ? 1.0 : 0.0, theme.isDark ? 1.0 : 0.0, 0.22)
+            instances.append(TerminalQuadInstance(
+                origin: SIMD2(max(0, viewportW - 6), thumbY),
+                size: SIMD2(3.5, thumbH),
+                uvMin: .zero,
+                uvMax: .zero,
+                color: thumbColor,
+                mode: 0
+            ))
+        }
+
         guard let cmdBuffer = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: rpd) else {
             return

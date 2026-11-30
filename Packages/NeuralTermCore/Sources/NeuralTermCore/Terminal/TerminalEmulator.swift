@@ -130,6 +130,12 @@ public final class TerminalEmulator: @unchecked Sendable {
         }
     }
 
+    public var currentScrollbackCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return scrollback.count
+    }
+
     public func resize(cols newCols: Int, rows newRows: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -138,8 +144,29 @@ public final class TerminalEmulator: @unchecked Sendable {
         let targetRows = max(1, newRows)
         guard targetCols != cols || targetRows != rows else { return }
 
-        primaryGrid = Self.resizedGrid(primaryGrid, cols: targetCols, rows: targetRows)
-        alternateGrid = Self.resizedGrid(alternateGrid, cols: targetCols, rows: targetRows)
+        if targetRows < rows {
+            // Preserve top rows in scrollback instead of dropping them when shrinking window height
+            let overflow = min(rows - targetRows, max(0, cursorRow - (targetRows - 1)))
+            if overflow > 0 {
+                for r in 0..<overflow where r < primaryGrid.count {
+                    scrollback.append(Self.resizedRow(primaryGrid[r], cols: targetCols))
+                }
+                if scrollback.count > maxScrollback {
+                    scrollback.removeFirst(scrollback.count - maxScrollback)
+                }
+                primaryGrid.removeFirst(overflow)
+                cursorRow = max(0, cursorRow - overflow)
+            }
+        } else if targetRows > rows && !scrollback.isEmpty {
+            let pullCount = min(targetRows - rows, scrollback.count)
+            let pulled = scrollback.suffix(pullCount).map { Self.resizedRow($0, cols: targetCols) }
+            scrollback.removeLast(pullCount)
+            primaryGrid.insert(contentsOf: pulled, at: 0)
+            cursorRow += pullCount
+        }
+
+        primaryGrid = Self.resizedGrid(primaryGrid, cols: targetCols, rows: targetRows, alignTop: true)
+        alternateGrid = Self.resizedGrid(alternateGrid, cols: targetCols, rows: targetRows, alignTop: false)
 
         cols = targetCols
         rows = targetRows
@@ -1010,10 +1037,19 @@ public final class TerminalEmulator: @unchecked Sendable {
         Array(repeating: Array(repeating: template, count: cols), count: rows)
     }
 
-    private static func resizedGrid(_ grid: [[TerminalCell]], cols: Int, rows: Int) -> [[TerminalCell]] {
+    private static func resizedRow(_ row: [TerminalCell], cols: Int) -> [TerminalCell] {
+        var next = Array(repeating: TerminalCell.blank, count: cols)
+        let copyCols = min(row.count, cols)
+        for c in 0..<copyCols {
+            next[c] = row[c]
+        }
+        return next
+    }
+
+    private static func resizedGrid(_ grid: [[TerminalCell]], cols: Int, rows: Int, alignTop: Bool = false) -> [[TerminalCell]] {
         var next = makeBlankGrid(cols: cols, rows: rows)
         let copyRows = min(grid.count, rows)
-        let offset = max(0, grid.count - copyRows)
+        let offset = alignTop ? 0 : max(0, grid.count - copyRows)
         for r in 0..<copyRows {
             let srcRow = grid[offset + r]
             let copyCols = min(srcRow.count, cols)
