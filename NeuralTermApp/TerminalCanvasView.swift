@@ -14,7 +14,11 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: TerminalCanvasNSView, context: Context) {
         _ = session.renderRevision
+        if nsView.session.id != session.id {
+            nsView.session = session
+        }
         nsView.onFocused = onFocused
+        nsView.ensureSessionStarted()
         nsView.scheduleCoalescedRedraw()
         if isFocusedPane
             && session.shouldShowRawTerminal
@@ -31,7 +35,7 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
 }
 
 final class TerminalCanvasNSView: NSView {
-    private let session: TerminalSessionController
+    var session: TerminalSessionController
     var onFocused: () -> Void
 
     private let baseFont: NSFont
@@ -96,6 +100,11 @@ final class TerminalCanvasNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        ensureSessionStarted()
+    }
+
+    func ensureSessionStarted() {
+        guard window != nil else { return }
         let grid = computeGridSize()
         session.startIfNeeded(cols: grid.cols, rows: grid.rows)
     }

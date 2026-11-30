@@ -133,68 +133,79 @@ struct BastionProfilesSheet: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 220)
             } else {
-                List {
-                    ForEach(bastionStore.profiles) { profile in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(profile.name.isEmpty ? profile.host : profile.name)
-                                        .font(.system(size: 13, weight: .semibold))
-                                    if profile.identityFilePath.isEmpty {
-                                        Text("本机私钥")
-                                            .font(.system(size: 9.5, weight: .medium))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.white.opacity(0.08), in: Capsule())
-                                            .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(bastionStore.profiles) { profile in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(profile.name.isEmpty ? profile.host : profile.name)
+                                            .font(.system(size: 13, weight: .semibold))
+                                        if profile.identityFilePath.isEmpty {
+                                            Text("本机私钥")
+                                                .font(.system(size: 9.5, weight: .medium))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.white.opacity(0.08), in: Capsule())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if !bastionStore.totpSecret(for: profile.id).isEmpty {
+                                            Text("MFA")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.blue.opacity(0.2), in: Capsule())
+                                                .foregroundStyle(.blue)
+                                        }
+                                        if !profile.jumpServerTarget.isEmpty {
+                                            Text("目标: \(profile.jumpServerTarget)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.green.opacity(0.18), in: Capsule())
+                                                .foregroundStyle(.green)
+                                        }
                                     }
-                                    if !bastionStore.totpSecret(for: profile.id).isEmpty {
-                                        Text("MFA")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.blue.opacity(0.2), in: Capsule())
-                                            .foregroundStyle(.blue)
-                                    }
-                                    if !profile.jumpServerTarget.isEmpty {
-                                        Text("目标: \(profile.jumpServerTarget)")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.green.opacity(0.18), in: Capsule())
-                                            .foregroundStyle(.green)
-                                    }
+                                    Text(profile.sshCommandLine)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
-                                Text(profile.sshCommandLine)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
+                                Spacer()
 
-                            Button("编辑") {
-                                isCreatingNew = false
-                                editingProfile = profile
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                                Button(role: .destructive) {
+                                    bastionStore.deleteProfile(profile.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("删除配置")
 
-                            Button("连接") {
-                                dismiss()
-                                onConnect(profile)
+                                Button("编辑") {
+                                    isCreatingNew = false
+                                    editingProfile = profile
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("连接") {
+                                    onConnect(profile)
+                                    dismiss()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .onDelete { offsets in
-                        for index in offsets {
-                            bastionStore.deleteProfile(bastionStore.profiles[index].id)
+                            .padding(10)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                            )
                         }
                     }
                 }
-                .frame(minHeight: 220)
+                .frame(minHeight: 220, maxHeight: 340)
             }
 
             HStack {
