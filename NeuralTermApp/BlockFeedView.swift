@@ -27,7 +27,20 @@ struct BlockFeedView: View {
     private var timelineItems: [UnifiedFeedItem] {
         let cmdItems = session.blockStore.blocks.map { UnifiedFeedItem.command($0) }
         let aiItems = session.aiBlocks.map { UnifiedFeedItem.ai($0) }
-        return (cmdItems + aiItems).sorted { $0.sortDate < $1.sortDate }
+        let all = (cmdItems + aiItems).sorted { $0.sortDate < $1.sortDate }
+        let query = session.isSearchBarOpen ? session.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard !query.isEmpty else { return all }
+        return all.filter { item in
+            switch item {
+            case .command(let b):
+                return b.command.localizedCaseInsensitiveContains(query)
+                    || b.output.localizedCaseInsensitiveContains(query)
+                    || b.cwd.localizedCaseInsensitiveContains(query)
+            case .ai(let a):
+                return a.prompt.localizedCaseInsensitiveContains(query)
+                    || a.responseText.localizedCaseInsensitiveContains(query)
+            }
+        }
     }
 
     var body: some View {
@@ -78,6 +91,9 @@ struct BlockFeedView: View {
                                     },
                                     onRunAgentStep: { cmd in
                                         session.runAgentStep(for: aiBlock, command: cmd)
+                                    },
+                                    onFollowUp: { followUp in
+                                        session.continueAgentFollowUp(for: aiBlock, followUp: followUp)
                                     },
                                     onOpenSettings: {
                                         session.shouldOpenAISettings = true
@@ -499,8 +515,11 @@ private struct AIAssistantBlockCard: View {
     let onFillCommand: (String) -> Void
     let onRunCommand: (String) -> Void
     let onRunAgentStep: (String) -> Void
+    let onFollowUp: (String) -> Void
     let onOpenSettings: () -> Void
     let onDismiss: () -> Void
+
+    @State private var followUpText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -618,6 +637,33 @@ private struct AIAssistantBlockCard: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
+                }
+
+                if !aiBlock.isLoading {
+                    HStack(spacing: 6) {
+                        TextField("继续追问（如：只显示最近 10 行日志）…", text: $followUpText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
+                            .onSubmit {
+                                let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !q.isEmpty else { return }
+                                followUpText = ""
+                                onFollowUp(q)
+                            }
+                        Button("追问") {
+                            let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !q.isEmpty else { return }
+                            followUpText = ""
+                            onFollowUp(q)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(.top, 2)
                 }
             } else if aiBlock.isLoading {
                 Text(aiBlock.thinkingChars > 0 ? "模型思考中，请稍候…" : "已发送请求，等待 \(aiBlock.modelName) 响应…")

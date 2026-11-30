@@ -76,6 +76,7 @@ final class TerminalTab: Identifiable {
     let id = UUID()
     var root: SplitNode
     var focusedPaneID: UUID
+    var customTitle: String?
 
     init(initialSession: TerminalSessionController) {
         self.root = .leaf(initialSession)
@@ -87,6 +88,9 @@ final class TerminalTab: Identifiable {
     }
 
     var displayTitle: String {
+        if let custom = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
         let session = focusedSession
         if let bastion = session.activeBastionProfile {
             return bastion.name.isEmpty ? bastion.host : bastion.name

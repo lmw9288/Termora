@@ -114,6 +114,18 @@ struct BastionProfilesSheet: View {
     @State private var editingProfile: BastionProfile?
     @State private var isCreatingNew = false
     @State private var importMessage: String?
+    @State private var searchText = ""
+
+    private var filteredProfiles: [BastionProfile] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return bastionStore.profiles }
+        return bastionStore.profiles.filter { p in
+            p.name.localizedCaseInsensitiveContains(q)
+                || p.host.localizedCaseInsensitiveContains(q)
+                || p.username.localizedCaseInsensitiveContains(q)
+                || p.jumpServerTarget.localizedCaseInsensitiveContains(q)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -165,9 +177,21 @@ struct BastionProfilesSheet: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 220)
             } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索堡垒机名称、Host、用户或资产…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+
                 ScrollView {
                     VStack(spacing: 8) {
-                        ForEach(bastionStore.profiles) { profile in
+                        ForEach(filteredProfiles) { profile in
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
@@ -234,6 +258,11 @@ struct BastionProfilesSheet: View {
                                 RoundedRectangle(cornerRadius: 8)
                                     .stroke(Color.white.opacity(0.08), lineWidth: 1)
                             )
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                onConnect(profile)
+                                dismiss()
+                            }
                         }
                     }
                 }

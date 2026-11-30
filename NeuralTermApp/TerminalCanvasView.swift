@@ -80,6 +80,7 @@ final class TerminalCanvasNSView: NSView {
 
         super.init(frame: .zero)
         wantsLayer = true
+        registerForDraggedTypes([.fileURL])
     }
 
     func updateFontIfNeeded(_ newSize: CGFloat) {
@@ -351,6 +352,12 @@ final class TerminalCanvasNSView: NSView {
         onFocused()
         window?.makeFirstResponder(self)
         let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
+
+        if event.modifierFlags.contains(.command), let url = urlAt(pos) {
+            NSWorkspace.shared.open(url)
+            return
+        }
+
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         if snap.mouseReportingEnabled && snap.sgrMouseMode {
             session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)M")
@@ -359,6 +366,58 @@ final class TerminalCanvasNSView: NSView {
         selectionAnchor = pos
         selectionEnd = pos
         needsDisplay = true
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let canRead = sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return canRead ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !urls.isEmpty else {
+            return false
+        }
+        let escaped = urls.map { Self.shellEscapePath($0.path) }.joined(separator: " ")
+        session.sendInput(escaped + " ")
+        return true
+    }
+
+    private func urlAt(_ pos: GridPosition) -> URL? {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        guard snap.visibleRows.indices.contains(pos.row) else { return nil }
+        let rowCells = snap.visibleRows[pos.row]
+        var colMap: [Int] = []
+        var line = ""
+        for (c, cell) in rowCells.enumerated() where cell.width != 0 {
+            colMap.append(c)
+            line.append(cell.character)
+        }
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return nil
+        }
+        let nsLine = line as NSString
+        let matches = detector.matches(in: line, range: NSRange(location: 0, length: nsLine.length))
+        for match in matches {
+            guard let url = match.url,
+                  url.scheme == "http" || url.scheme == "https",
+                  let range = Range(match.range, in: line) else { continue }
+            let startChar = line.distance(from: line.startIndex, to: range.lowerBound)
+            let endChar = line.distance(from: line.startIndex, to: range.upperBound)
+            let startCol = startChar < colMap.count ? colMap[startChar] : 0
+            let endCol = (endChar - 1) < colMap.count && endChar > 0 ? colMap[endChar - 1] : startCol
+            if pos.col >= startCol && pos.col <= endCol {
+                return url
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func shellEscapePath(_ path: String) -> String {
+        if path.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "'\"\\()[]{}$&;|<>?*!"))) == nil {
+            return path
+        }
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     override func mouseUp(with event: NSEvent) {
