@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import NeuralTermCore
 import Observation
@@ -49,6 +50,7 @@ public final class AISettingsModel {
         static let model = "neuralterm.ai.model"
         static let cachedModels = "neuralterm.ai.cachedModels"
         static let defaultRawMode = "neuralterm.terminal.defaultRawMode"
+        static let autoRunReadOnly = "neuralterm.ai.autoRunReadOnly"
         static let fontSize = "neuralterm.terminal.fontSize"
         static let themeID = "neuralterm.terminal.themeID"
         static let windowOpacity = "neuralterm.terminal.windowOpacity"
@@ -76,6 +78,9 @@ public final class AISettingsModel {
     public var defaultRawMode: Bool {
         didSet { UserDefaults.standard.set(defaultRawMode, forKey: Keys.defaultRawMode) }
     }
+    public var autoRunSafeReadOnlyInAgent: Bool {
+        didSet { UserDefaults.standard.set(autoRunSafeReadOnlyInAgent, forKey: Keys.autoRunReadOnly) }
+    }
     public var apiKey: String {
         didSet {
             if apiKey.isEmpty {
@@ -102,6 +107,7 @@ public final class AISettingsModel {
         self.baseURLString = UserDefaults.standard.string(forKey: Keys.baseURL) ?? AIPreset.ollama.defaultBaseURL
         self.modelName = UserDefaults.standard.string(forKey: Keys.model) ?? AIPreset.ollama.defaultModel
         self.defaultRawMode = UserDefaults.standard.bool(forKey: Keys.defaultRawMode)
+        self.autoRunSafeReadOnlyInAgent = UserDefaults.standard.bool(forKey: Keys.autoRunReadOnly)
         let savedFontSize = UserDefaults.standard.double(forKey: Keys.fontSize)
         self.fontSize = savedFontSize > 8 ? savedFontSize : 13.5
         self.selectedThemeID = UserDefaults.standard.string(forKey: Keys.themeID) ?? TerminalTheme.githubDark.id
@@ -379,9 +385,16 @@ final class TerminalSessionController: Identifiable {
                         if !events.isEmpty {
                             let prevDir = self.blockStore.currentDirectory
                             let wasRunning = self.isCommandCurrentlyExecuting
+                            let finishedCandidate = self.blockStore.activeBlock
                             self.blockStore.apply(events)
                             if self.blockStore.currentDirectory != prevDir || (wasRunning && !self.isCommandCurrentlyExecuting) {
                                 self.refreshGitStatus()
+                            }
+                            if wasRunning && !self.isCommandCurrentlyExecuting,
+                               let started = finishedCandidate?.startedAt,
+                               Date().timeIntervalSince(started) >= 5.0,
+                               !NSApp.isActive {
+                                NSApp.requestUserAttention(.informationalRequest)
                             }
                             if self.pendingAutoConnectBastion,
                                let profile = self.activeBastionProfile,
@@ -691,42 +704,36 @@ final class TerminalSessionController: Identifiable {
         isGeneratingInlineAI = true
         inlineAIError = nil
 
-        let context = contextBuilder.build(
-            currentDirectory: blockStore.currentDirectory,
-            gitStatus: gitStatus,
-            blocks: blockStore.blocks
-        )
-        aiBlock.redactionCount = context.redactionCount
-        lastRedactionCount = context.redactionCount
-
         aiTask = Task { [weak self] in
-            guard let self else { return }
-            var accumulated = ""
-            do {
-                for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
-                    switch chunk {
-                    case .thinking(let t):
-                        aiBlock.thinkingChars += t.count
-                    case .delta(let text):
-                        accumulated += text
-                        aiBlock.responseText = Self.stripThinkOnly(accumulated)
-                    case .completed:
-                        break
-                    }
-                }
-                let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !finalText.isEmpty {
-                    aiBlock.responseText = finalText
-                } else {
-                    aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
-                }
-            } catch is CancellationError {
-                aiBlock.errorMessage = "已取消"
-            } catch {
-                aiBlock.errorMessage = error.localizedDescription
-            }
-            aiBlock.isLoading = false
-            self.isGeneratingInlineAI = false
+            await self?.executeAgentTurn(for: aiBlock, goal: prompt, provider: provider)
+            self?.isGeneratingInlineAI = false
+        }
+    }
+
+    func continueAgentFollowUp(for aiBlock: AIAssistantBlock, followUp: String) {
+        let trimmed = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let provider = settings.makeProvider() else {
+            aiBlock.errorMessage = "无效的 LLM Base URL，请点击「AI 设置」检查。"
+            return
+        }
+
+        aiTask?.cancel()
+        aiBlock.observations.append(
+            OpenAICompatibleProvider.AgentObservation(
+                command: "用户追问: \(trimmed)",
+                exitCode: 0,
+                output: aiBlock.responseText
+            )
+        )
+        aiBlock.isLoading = true
+        aiBlock.errorMessage = nil
+        aiBlock.responseText = ""
+        aiBlock.thinkingChars = 0
+
+        let combinedGoal = "\(aiBlock.prompt)\n补充追问: \(trimmed)"
+        aiTask = Task { [weak self] in
+            await self?.executeAgentTurn(for: aiBlock, goal: combinedGoal, provider: provider)
         }
     }
 
@@ -819,42 +826,63 @@ final class TerminalSessionController: Identifiable {
             aiBlock.responseText = ""
             aiBlock.thinkingChars = 0
 
-            let context = self.contextBuilder.build(
-                currentDirectory: self.blockStore.currentDirectory,
-                gitStatus: self.gitStatus,
-                blocks: self.blockStore.blocks
-            )
-
-            var accumulated = ""
-            do {
-                for try await chunk in provider.streamAgentStep(
-                    goal: aiBlock.prompt,
-                    observations: aiBlock.observations,
-                    context: context
-                ) {
-                    switch chunk {
-                    case .thinking(let t):
-                        aiBlock.thinkingChars += t.count
-                    case .delta(let text):
-                        accumulated += text
-                        aiBlock.responseText = Self.stripThinkOnly(accumulated)
-                    case .completed:
-                        break
-                    }
-                }
-                let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !finalText.isEmpty {
-                    aiBlock.responseText = finalText
-                } else {
-                    aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
-                }
-            } catch is CancellationError {
-                aiBlock.errorMessage = "已取消"
-            } catch {
-                aiBlock.errorMessage = error.localizedDescription
-            }
-            aiBlock.isLoading = false
+            await self.executeAgentTurn(for: aiBlock, goal: aiBlock.prompt, provider: provider)
         }
+    }
+
+    private func executeAgentTurn(
+        for aiBlock: AIAssistantBlock,
+        goal: String,
+        provider: OpenAICompatibleProvider
+    ) async {
+        let context = contextBuilder.build(
+            currentDirectory: blockStore.currentDirectory,
+            gitStatus: gitStatus,
+            blocks: blockStore.blocks
+        )
+        aiBlock.redactionCount += context.redactionCount
+        lastRedactionCount = aiBlock.redactionCount
+
+        var accumulated = ""
+        do {
+            for try await chunk in provider.streamAgentStep(
+                goal: goal,
+                observations: aiBlock.observations,
+                context: context
+            ) {
+                switch chunk {
+                case .thinking(let t):
+                    aiBlock.thinkingChars += t.count
+                case .delta(let text):
+                    accumulated += text
+                    aiBlock.responseText = Self.stripThinkOnly(accumulated)
+                case .completed:
+                    break
+                }
+            }
+            let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !finalText.isEmpty {
+                aiBlock.responseText = finalText
+                aiBlock.isLoading = false
+
+                // Optional safe auto-run for read-only commands (capped at 3 automatic steps)
+                if settings.autoRunSafeReadOnlyInAgent,
+                   aiBlock.observations.count < 3,
+                   let cmd = extractSuggestedCommand(from: finalText),
+                   SafeCommandClassifier.isSafeReadOnly(cmd),
+                   !aiBlock.observations.contains(where: { $0.command == cmd }) {
+                    runAgentStep(for: aiBlock, command: cmd)
+                }
+                return
+            } else {
+                aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
+            }
+        } catch is CancellationError {
+            aiBlock.errorMessage = "已取消"
+        } catch {
+            aiBlock.errorMessage = error.localizedDescription
+        }
+        aiBlock.isLoading = false
     }
 
     /// Generates a command using live screen + scrollback context when inside SSH / JumpServer / Raw mode.

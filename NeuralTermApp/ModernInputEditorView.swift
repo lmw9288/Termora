@@ -193,6 +193,27 @@ struct ModernInputEditorView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color(red: theme.background.r, green: theme.background.g, blue: theme.background.b, opacity: 0.35))
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleDroppedFiles(providers)
+        }
+    }
+
+    private func handleDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        var handled = false
+        for provider in providers where provider.canLoadObject(ofClass: URL.self) {
+            handled = true
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                let escaped = TerminalCanvasNSView.shellEscapePath(url.path)
+                Task { @MainActor in
+                    if !session.inputText.isEmpty && !session.inputText.hasSuffix(" ") {
+                        session.inputText += " "
+                    }
+                    session.inputText += escaped + " "
+                }
+            }
+        }
+        return handled
     }
 
     private func abbreviateHome(_ path: String) -> String {

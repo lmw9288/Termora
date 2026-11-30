@@ -128,6 +128,8 @@ private struct WorkspaceRootView: View {
     @Bindable var workspace: WorkspaceStore
     @Binding var showSettingsSheet: Bool
     @Binding var showBastionSheet: Bool
+    @State private var renamingTab: TerminalTab?
+    @State private var renameDraft = ""
 
     var body: some View {
         let theme = workspace.aiSettings.activeTheme
@@ -386,8 +388,54 @@ private struct WorkspaceRootView: View {
                 .fill(isSelected ? Color.white.opacity(0.11) : Color.clear)
         )
         .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            renameDraft = tab.customTitle ?? tab.displayTitle
+            renamingTab = tab
+        }
         .onTapGesture {
             workspace.selectedTabID = tab.id
+        }
+        .contextMenu {
+            Button("重命名标签页") {
+                renameDraft = tab.customTitle ?? tab.displayTitle
+                renamingTab = tab
+            }
+            if tab.customTitle != nil {
+                Button("恢复自动标题") {
+                    tab.customTitle = nil
+                }
+            }
+            if workspace.tabs.count > 1 {
+                Divider()
+                Button("关闭标签页", role: .destructive) {
+                    workspace.closeTab(tab.id)
+                }
+            }
+        }
+        .popover(item: $renamingTab) { target in
+            VStack(alignment: .leading, spacing: 10) {
+                Text("重命名标签页")
+                    .font(.caption.weight(.semibold))
+                TextField("输入自定义名称（留空恢复自动）", text: $renameDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 210)
+                    .onSubmit {
+                        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        target.customTitle = trimmed.isEmpty ? nil : trimmed
+                        renamingTab = nil
+                    }
+                HStack {
+                    Spacer()
+                    Button("确定") {
+                        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        target.customTitle = trimmed.isEmpty ? nil : trimmed
+                        renamingTab = nil
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .padding(12)
         }
     }
 }
@@ -679,6 +727,7 @@ private struct RawScreenAIOverlay: View {
 
 private struct TerminalSearchBar: View {
     @Bindable var session: TerminalSessionController
+    @FocusState private var isSearchFocused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -686,42 +735,43 @@ private struct TerminalSearchBar: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            TextField("查找终端输出…", text: Binding(
+            TextField(session.shouldShowRawTerminal ? "查找终端输出…" : "过滤命令块…", text: Binding(
                 get: { session.searchQuery },
                 set: { session.updateSearch(query: $0) }
             ))
             .textFieldStyle(.plain)
             .font(.system(size: 12))
             .frame(width: 170)
+            .focused($isSearchFocused)
             .onSubmit {
                 session.nextSearchMatch(forward: true)
             }
 
-            if !session.searchQuery.isEmpty {
+            if session.shouldShowRawTerminal && !session.searchQuery.isEmpty {
                 Text(session.searchMatches.isEmpty
                     ? "0 匹配"
                     : "\(session.activeSearchMatchIndex + 1)/\(session.searchMatches.count)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
-            }
 
-            Button {
-                session.nextSearchMatch(forward: false)
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.caption2)
-            }
-            .buttonStyle(.plain)
-            .disabled(session.searchMatches.isEmpty)
+                Button {
+                    session.nextSearchMatch(forward: false)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .disabled(session.searchMatches.isEmpty)
 
-            Button {
-                session.nextSearchMatch(forward: true)
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.caption2)
+                Button {
+                    session.nextSearchMatch(forward: true)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .disabled(session.searchMatches.isEmpty)
             }
-            .buttonStyle(.plain)
-            .disabled(session.searchMatches.isEmpty)
 
             Button {
                 session.closeSearch()
@@ -739,6 +789,9 @@ private struct TerminalSearchBar: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.white.opacity(0.15), lineWidth: 1)
         )
+        .onAppear {
+            isSearchFocused = true
+        }
     }
 }
 
@@ -818,6 +871,7 @@ private struct AISettingsSheet: View {
 
                 Section("终端交互策略") {
                     Toggle("新建标签默认纯直通模式（重度 JumpServer/SSH 推荐）", isOn: $settings.defaultRawMode)
+                    Toggle("Agent 自动执行只读探测命令（最多 3 步，写入/删除仍需确认）", isOn: $settings.autoRunSafeReadOnlyInAgent)
                 }
 
                 Section("AI 模型接口") {

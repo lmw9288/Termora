@@ -15,6 +15,7 @@
 		69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */; };
 		6A363F2CF81E9499ADD11E48 /* BastionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 714E51C711734D284205FC04 /* BastionStore.swift */; };
 		786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */; };
+		F2BBDFCB2941E86418A4DC76 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DA597142AC484C3FF3A8D687 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -27,6 +28,7 @@
 		94C4AA817465AECBFB83035F /* BlockFeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockFeedView.swift; sourceTree = "<group>"; };
 		CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionController.swift; sourceTree = "<group>"; };
 		D43E1A6FFF13804A1289C917 /* WorkspaceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceManager.swift; sourceTree = "<group>"; };
+		DA597142AC484C3FF3A8D687 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -53,6 +55,7 @@
 		7CFB0ADED7148FD254433A86 /* NeuralTermApp */ = {
 			isa = PBXGroup;
 			children = (
+				DA597142AC484C3FF3A8D687 /* Assets.xcassets */,
 				714E51C711734D284205FC04 /* BastionStore.swift */,
 				94C4AA817465AECBFB83035F /* BlockFeedView.swift */,
 				80B3CAB18D56C85643B77CBD /* ModernInputEditorView.swift */,
@@ -88,6 +91,7 @@
 			buildConfigurationList = 828F90EF715EB5A2938B96C0 /* Build configuration list for PBXNativeTarget "NeuralTerm" */;
 			buildPhases = (
 				2B4292047A1ABEA57580442F /* Sources */,
+				3B6AFB7E74DA565C7BDE3F94 /* Resources */,
 				6006DE27BDCDC7F78E1A8553 /* Frameworks */,
 			);
 			buildRules = (
@@ -137,6 +141,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		3B6AFB7E74DA565C7BDE3F94 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2BBDFCB2941E86418A4DC76 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		2B4292047A1ABEA57580442F /* Sources */ = {
