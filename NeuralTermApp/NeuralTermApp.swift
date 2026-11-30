@@ -1108,7 +1108,9 @@ private struct RawScreenAIOverlay: View {
                                                     .controlSize(.mini)
 
                                                     Button("直接执行") {
-                                                        session.typeRawGeneratedCommand(command: cmd, execute: true)
+                                                        if confirmRiskyCommandIfNeeded(cmd) {
+                                                            session.typeRawGeneratedCommand(command: cmd, execute: true)
+                                                        }
                                                     }
                                                     .buttonStyle(.borderedProminent)
                                                     .controlSize(.mini)

@@ -2,6 +2,19 @@ import AppKit
 import NeuralTermCore
 import SwiftUI
 
+/// Asks for explicit confirmation before running an AI-suggested command that is not classified as read-only.
+@MainActor
+func confirmRiskyCommandIfNeeded(_ command: String) -> Bool {
+    if SafeCommandClassifier.isSafeReadOnly(command) { return true }
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "确认执行此命令？"
+    alert.informativeText = "该命令可能修改或删除数据，AI 无法保证其安全：\n\n\(String(command.prefix(600)))"
+    alert.addButton(withTitle: "执行")
+    alert.addButton(withTitle: "取消")
+    return alert.runModal() == .alertFirstButtonReturn
+}
+
 private enum UnifiedFeedItem: Identifiable {
     case command(CommandBlock)
     case ai(AIAssistantBlock)
@@ -833,7 +846,9 @@ private struct AIAssistantBlockCard: View {
                         .foregroundStyle(isReadOnly ? Color.green : Color.orange)
 
                     Button {
-                        onRunAgentStep(cmd)
+                        if confirmRiskyCommandIfNeeded(cmd) {
+                            onRunAgentStep(cmd)
+                        }
                     } label: {
                         Label("执行并反馈给 AI", systemImage: "arrow.triangle.2.circlepath")
                     }
@@ -841,7 +856,9 @@ private struct AIAssistantBlockCard: View {
                     .controlSize(.small)
 
                     Button {
-                        onRunCommand(cmd)
+                        if confirmRiskyCommandIfNeeded(cmd) {
+                            onRunCommand(cmd)
+                        }
                     } label: {
                         Label("仅执行", systemImage: "play.fill")
                     }
