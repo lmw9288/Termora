@@ -60,6 +60,16 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         }
         return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+
+    /// Lists standard local SSH private key filenames in `~/.ssh` (filenames only, never reads contents).
+    public static func detectLocalSSHKeyNames() -> [String] {
+        let sshDir = (NSHomeDirectory() as NSString).appendingPathComponent(".ssh")
+        let candidates = ["id_ed25519", "id_ecdsa", "id_rsa", "id_ed25519_sk", "id_ecdsa_sk"]
+        let fm = FileManager.default
+        return candidates.filter { name in
+            fm.fileExists(atPath: (sshDir as NSString).appendingPathComponent(name))
+        }
+    }
 }
 
 public enum BastionPromptKind: Equatable, Sendable {
@@ -85,7 +95,10 @@ public enum BastionPromptDetector {
             return .mfa
         }
 
-        if lastLine.hasSuffix("password:") || lastLine.contains("password:") || lastLine.hasSuffix("密码:") {
+        if lastLine.hasSuffix("password:")
+            || lastLine.contains("password:")
+            || lastLine.contains("enter passphrase")
+            || lastLine.hasSuffix("密码:") {
             return .password
         }
 
