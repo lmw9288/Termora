@@ -64,6 +64,20 @@ final class BastionStore {
         setTOTPSecret(totpSecret, for: profile.id)
     }
 
+    @discardableResult
+    func importFromSSHConfig() -> Int {
+        let parsed = SSHConfigParser.loadDefaultConfig()
+        var added = 0
+        for host in parsed {
+            let exists = profiles.contains { $0.host == host.alias || $0.name == host.alias }
+            if !exists {
+                profiles.append(host.toBastionProfile())
+                added += 1
+            }
+        }
+        return added
+    }
+
     /// Finds any stored TOTP secret (preferring the active profile, otherwise first configured profile).
     func bestAvailableTOTPSecret(preferredProfileID: UUID?) -> String? {
         if let preferredProfileID {
@@ -99,6 +113,7 @@ struct BastionProfilesSheet: View {
 
     @State private var editingProfile: BastionProfile?
     @State private var isCreatingNew = false
+    @State private var importMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -107,6 +122,17 @@ struct BastionProfilesSheet: View {
                     .font(.title3.weight(.semibold))
                 Spacer()
                 Button {
+                    let count = bastionStore.importFromSSHConfig()
+                    importMessage = count > 0
+                        ? "已从 ~/.ssh/config 导入 \(count) 个配置"
+                        : "~/.ssh/config 中的主机已全部导入或为空"
+                } label: {
+                    Label("导入 ~/.ssh/config", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
                     editingProfile = BastionProfile(name: "", host: "", username: "")
                     isCreatingNew = true
                 } label: {
@@ -114,6 +140,12 @@ struct BastionProfilesSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+            }
+
+            if let importMessage {
+                Text(importMessage)
+                    .font(.caption)
+                    .foregroundStyle(.green)
             }
 
             if bastionStore.profiles.isEmpty {

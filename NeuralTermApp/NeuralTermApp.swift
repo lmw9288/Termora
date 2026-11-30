@@ -77,6 +77,37 @@ struct NeuralTermApp: App {
                 }
                 .keyboardShortcut(".", modifiers: .command)
 
+                Button("清屏") {
+                    workspace.activeSession.clearTerminal()
+                }
+                .keyboardShortcut("l", modifiers: .command)
+
+                Divider()
+
+                Button("放大字体") {
+                    workspace.aiSettings.adjustFontSize(delta: 1)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+
+                Button("缩小字体") {
+                    workspace.aiSettings.adjustFontSize(delta: -1)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("重置字体大小") {
+                    workspace.aiSettings.resetFontSize()
+                }
+                .keyboardShortcut("0", modifiers: .command)
+
+                Divider()
+
+                ForEach(1...9, id: \.self) { idx in
+                    Button("切换到标签页 \(idx)") {
+                        workspace.selectTab(atOneBasedIndex: idx)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(idx)")), modifiers: .command)
+                }
+
                 Divider()
 
                 Button("重启当前 Shell") {

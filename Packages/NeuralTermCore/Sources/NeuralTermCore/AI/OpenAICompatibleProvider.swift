@@ -92,17 +92,55 @@ public struct OpenAICompatibleProvider: LLMProvider {
         return (nil, nil, nil)
     }
 
+    public struct AgentObservation: Sendable, Equatable {
+        public let command: String
+        public let exitCode: Int32?
+        public let output: String
+
+        public init(command: String, exitCode: Int32?, output: String) {
+            self.command = command
+            self.exitCode = exitCode
+            self.output = output
+        }
+    }
+
     public func streamCommandSuggestion(
         prompt: String,
         context: TerminalAIContext
     ) -> AsyncThrowingStream<AIStreamChunk, Error> {
+        streamAgentStep(goal: prompt, observations: [], context: context)
+    }
+
+    public func streamAgentStep(
+        goal: String,
+        observations: [AgentObservation],
+        context: TerminalAIContext
+    ) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let system = """
-        You are NeuralTerm's macOS zsh assistant.
-        Return ONLY the exact single-line or multi-line zsh command that solves the user's request.
-        Do not wrap in markdown code fences unless necessary; prefer plain raw shell command text with no prose.
+        You are NeuralTerm's macOS zsh AI Agent.
+        Help the user achieve their terminal goal concisely in Chinese (or match user's language):
+        - If a shell command should be run (to inspect or solve the task), briefly state what it does in 1 short sentence and put ONE executable zsh command inside a ```zsh code block.
+        - If previous step observations already answer the goal completely, summarize the findings clearly without proposing unnecessary commands.
+        - Never propose destructive commands without warning.
         """
         let recentSummary = formatRecentBlocks(context.recentBlocks)
         let gitLine = context.gitStatus.map { "Git: \($0.branch)\($0.isDirty ? " (dirty)" : "")" } ?? "Git: none"
+        let obsSection: String
+        if observations.isEmpty {
+            obsSection = "(none yet)"
+        } else {
+            obsSection = observations.enumerated().map { idx, obs in
+                let code = obs.exitCode.map(String.init) ?? "unknown"
+                return """
+                Step \(idx + 1):
+                $ \(obs.command)
+                exit_code: \(code)
+                output:
+                \(obs.output)
+                """
+            }.joined(separator: "\n---\n")
+        }
+
         let user = """
         OS: macOS (arm64)
         Shell: zsh
@@ -111,7 +149,10 @@ public struct OpenAICompatibleProvider: LLMProvider {
         Recent commands:
         \(recentSummary)
 
-        User request: \(prompt)
+        Goal: \(goal)
+
+        Previous agent observations:
+        \(obsSection)
         """
         return streamChat(system: system, user: user)
     }

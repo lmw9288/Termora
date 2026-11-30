@@ -189,6 +189,12 @@ final class WorkspaceStore {
         let next = sessions[(idx + 1) % sessions.count]
         tab.focusedPaneID = next.id
     }
+
+    func selectTab(atOneBasedIndex index: Int) {
+        let zeroIdx = index - 1
+        guard tabs.indices.contains(zeroIdx) else { return }
+        selectedTabID = tabs[zeroIdx].id
+    }
 }
 
 private extension TerminalTab {

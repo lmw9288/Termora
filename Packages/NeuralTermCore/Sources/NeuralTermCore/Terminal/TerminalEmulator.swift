@@ -10,6 +10,12 @@ public struct GridPosition: Equatable, Hashable, Sendable {
     }
 }
 
+public enum TerminalCursorStyle: Equatable, Sendable {
+    case block
+    case underline
+    case bar
+}
+
 public struct TerminalSnapshot: Sendable {
     public let cols: Int
     public let rows: Int
@@ -18,6 +24,7 @@ public struct TerminalSnapshot: Sendable {
     public let visibleRows: [[TerminalCell]]
     public let cursor: GridPosition
     public let cursorVisible: Bool
+    public let cursorStyle: TerminalCursorStyle
     public let isAlternateScreen: Bool
     public let scrollOffset: Int
     public let title: String
@@ -67,6 +74,7 @@ public final class TerminalEmulator: @unchecked Sendable {
 
     private var autoWrapMode: Bool = true
     private var cursorVisible: Bool = true
+    private var cursorStyle: TerminalCursorStyle = .block
     private var applicationCursorKeys: Bool = false
     private var bracketedPasteMode: Bool = false
     private var originMode: Bool = false
@@ -154,6 +162,7 @@ public final class TerminalEmulator: @unchecked Sendable {
                 visibleRows: alternateGrid,
                 cursor: GridPosition(row: cursorRow, col: cursorCol),
                 cursorVisible: cursorVisible,
+                cursorStyle: cursorStyle,
                 isAlternateScreen: true,
                 scrollOffset: 0,
                 title: title,
@@ -182,6 +191,7 @@ public final class TerminalEmulator: @unchecked Sendable {
             visibleRows: visible,
             cursor: GridPosition(row: cursorRow, col: cursorCol),
             cursorVisible: cursorVisible,
+            cursorStyle: cursorStyle,
             isAlternateScreen: false,
             scrollOffset: clampedOffset,
             title: title,
@@ -743,6 +753,16 @@ public final class TerminalEmulator: @unchecked Sendable {
             }
         case 0x63: // c Primary DA
             onReply?("\u{1B}[?62;22c")
+        case 0x71: // q DECSCUSR when preceded by space
+            if raw.hasSuffix(" ") {
+                let styleParam = params.first ?? 0
+                switch styleParam {
+                case 0, 1, 2: cursorStyle = .block
+                case 3, 4: cursorStyle = .underline
+                case 5, 6: cursorStyle = .bar
+                default: break
+                }
+            }
         default:
             break
         }
@@ -965,6 +985,7 @@ public final class TerminalEmulator: @unchecked Sendable {
         scrollBottom = rows - 1
         autoWrapMode = true
         cursorVisible = true
+        cursorStyle = .block
         applicationCursorKeys = false
         bracketedPasteMode = false
         originMode = false
