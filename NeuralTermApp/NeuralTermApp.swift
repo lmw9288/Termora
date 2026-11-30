@@ -2,8 +2,20 @@ import AppKit
 import NeuralTermCore
 import SwiftUI
 
+private final class NeuralTermAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: icnsURL) {
+            NSApp.applicationIconImage = icon
+        } else if let named = NSImage(named: NSImage.Name("AppIcon")) {
+            NSApp.applicationIconImage = named
+        }
+    }
+}
+
 @main
 struct NeuralTermApp: App {
+    @NSApplicationDelegateAdaptor(NeuralTermAppDelegate.self) private var appDelegate
     @State private var workspace = WorkspaceStore()
     @State private var showSettingsSheet = false
     @State private var showBastionSheet = false
