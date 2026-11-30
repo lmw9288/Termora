@@ -161,6 +161,12 @@ struct BlockFeedView: View {
                                     onFollowUp: { followUp in
                                         session.continueAgentFollowUp(for: aiBlock, followUp: followUp)
                                     },
+                                    onStop: {
+                                        session.cancelAI()
+                                    },
+                                    onCopyResponse: {
+                                        copyToPasteboard(aiBlock.responseText)
+                                    },
                                     onOpenSettings: {
                                         session.shouldOpenAISettings = true
                                     },
@@ -170,6 +176,24 @@ struct BlockFeedView: View {
                                 )
                                 .id(aiBlock.id)
                             }
+                        }
+
+                        if timelineItems.isEmpty && filterFailedOnly {
+                            HStack(spacing: 10) {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .foregroundStyle(.green)
+                                Text("当前会话暂无失败的命令块")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("查看全部记录") {
+                                    filterFailedOnly = false
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
 
@@ -637,10 +661,13 @@ private struct AIAssistantBlockCard: View {
     let onRunCommand: (String) -> Void
     let onRunAgentStep: (String) -> Void
     let onFollowUp: (String) -> Void
+    let onStop: () -> Void
+    let onCopyResponse: () -> Void
     let onOpenSettings: () -> Void
     let onDismiss: () -> Void
 
     @State private var followUpText = ""
+    @State private var copiedRecently = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -673,12 +700,31 @@ private struct AIAssistantBlockCard: View {
                 Spacer()
 
                 if aiBlock.isLoading {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text(aiBlock.thinkingChars > 0 && aiBlock.responseText.isEmpty ? "思考中 (\(aiBlock.thinkingChars) 字)…" : "分析中…")
                             .font(.caption2)
                             .foregroundStyle(.blue)
+                        Button("停止") {
+                            onStop()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
+                } else if !aiBlock.responseText.isEmpty {
+                    Button {
+                        onCopyResponse()
+                        copiedRecently = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copiedRecently = false
+                        }
+                    } label: {
+                        Image(systemName: copiedRecently ? "checkmark" : "doc.on.doc")
+                            .font(.caption2)
+                            .foregroundStyle(copiedRecently ? Color.green : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("复制 AI 回复")
                 }
 
                 Button(action: onDismiss) {

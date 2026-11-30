@@ -221,6 +221,14 @@ struct BastionProfilesSheet: View {
                                                 .background(Color.green.opacity(0.18), in: Capsule())
                                                 .foregroundStyle(.green)
                                         }
+                                        if !profile.localForward.isEmpty {
+                                            Text("隧道 -L")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.purple.opacity(0.18), in: Capsule())
+                                                .foregroundStyle(.purple)
+                                        }
                                     }
                                     Text(profile.sshCommandLine)
                                         .font(.system(size: 11, design: .monospaced))
@@ -299,6 +307,8 @@ private struct BastionProfileEditorSheet: View {
     @State private var username: String
     @State private var identityFilePath: String
     @State private var jumpServerTarget: String
+    @State private var proxyJump: String
+    @State private var localForward: String
     @State private var password: String
     @State private var totpSecret: String
     private let profileID: UUID
@@ -318,6 +328,8 @@ private struct BastionProfileEditorSheet: View {
         _username = State(initialValue: initialProfile.username)
         _identityFilePath = State(initialValue: initialProfile.identityFilePath)
         _jumpServerTarget = State(initialValue: initialProfile.jumpServerTarget)
+        _proxyJump = State(initialValue: initialProfile.proxyJump)
+        _localForward = State(initialValue: initialProfile.localForward)
         _password = State(initialValue: initialPassword)
         _totpSecret = State(initialValue: initialTOTPSecret)
         self.onSave = onSave
@@ -351,6 +363,8 @@ private struct BastionProfileEditorSheet: View {
                 SecureField("登录密码 (可选，存入 Keychain)", text: $password)
                 SecureField("MFA / TOTP Secret 或 otpauth:// (可选)", text: $totpSecret)
                 TextField("Opt> 快捷目标资产 (可选，如 10.0.1.20)", text: $jumpServerTarget)
+                TextField("ProxyJump 多跳主机 -J (可选，如 ops@bastion-a)", text: $proxyJump)
+                TextField("本地端口转发 -L (可选，如 15432:10.0.1.5:5432)", text: $localForward)
             }
             .formStyle(.grouped)
 
@@ -385,7 +399,9 @@ private struct BastionProfileEditorSheet: View {
                         port: parsedPort > 0 ? parsedPort : 22,
                         username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                         identityFilePath: identityFilePath.trimmingCharacters(in: .whitespacesAndNewlines),
-                        jumpServerTarget: jumpServerTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                        jumpServerTarget: jumpServerTarget.trimmingCharacters(in: .whitespacesAndNewlines),
+                        proxyJump: proxyJump.trimmingCharacters(in: .whitespacesAndNewlines),
+                        localForward: localForward.trimmingCharacters(in: .whitespacesAndNewlines)
                     )
                     onSave(profile, password, totpSecret.trimmingCharacters(in: .whitespacesAndNewlines))
                     dismiss()

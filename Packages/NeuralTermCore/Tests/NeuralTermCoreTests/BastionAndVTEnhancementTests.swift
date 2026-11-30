@@ -28,6 +28,16 @@ struct BastionAndVTEnhancementTests {
         let profile = BastionProfile(name: "Prod Jump", host: "jump.example.com", username: "ops")
         #expect(!profile.sshCommandLine.contains(" -i "))
         #expect(profile.sshCommandLine == "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 ops@jump.example.com")
+
+        let tunnel = BastionProfile(
+            name: "DB Tunnel",
+            host: "db-gateway",
+            username: "ops",
+            proxyJump: "bastion-a",
+            localForward: "15432:10.0.1.5:5432 16379:10.0.1.6:6379"
+        )
+        #expect(tunnel.sshCommandLine.contains("-J bastion-a"))
+        #expect(tunnel.sshCommandLine.contains("-L 15432:10.0.1.5:5432 -L 16379:10.0.1.6:6379"))
     }
 
     @Test("InteractiveCommandClassifier catches ssh, tmux, kubectl exec, and ignores ls")
