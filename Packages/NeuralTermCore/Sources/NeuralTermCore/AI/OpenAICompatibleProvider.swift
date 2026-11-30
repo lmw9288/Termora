@@ -104,11 +104,71 @@ public struct OpenAICompatibleProvider: LLMProvider {
         }
     }
 
+    public struct AIConversationTurn: Identifiable, Sendable, Equatable {
+        public let id: UUID
+        public let role: String
+        public var text: String
+        public var screenContext: String?
+
+        public init(
+            id: UUID = UUID(),
+            role: String,
+            text: String,
+            screenContext: String? = nil
+        ) {
+            self.id = id
+            self.role = role
+            self.text = text
+            self.screenContext = screenContext
+        }
+    }
+
     public func streamCommandSuggestion(
         prompt: String,
         context: TerminalAIContext
     ) -> AsyncThrowingStream<AIStreamChunk, Error> {
         streamAgentStep(goal: prompt, observations: [], context: context)
+    }
+
+    /// Streams a real multi-turn conversation `[system, user, assistant, user, ...]` with fresh screen/terminal context.
+    public func streamConversation(
+        turns: [AIConversationTurn],
+        context: TerminalAIContext,
+        isRemoteScreen: Bool = false
+    ) -> AsyncThrowingStream<AIStreamChunk, Error> {
+        let envLabel = isRemoteScreen ? "remote SSH / Bastion interactive terminal" : "macOS local zsh terminal"
+        let system = """
+        You are NeuralTerm's AI terminal assistant inside a \(envLabel).
+        - Respond concisely in Chinese (or match the user's language).
+        - When suggesting an executable shell command, briefly explain what it does and place ONE executable command inside a ```zsh (or ```sh) code block.
+        - You have access to multi-turn conversation history and recent terminal/screen snapshots attached to user turns; continue naturally across turns.
+        - Never suggest destructive commands without a clear warning.
+        """
+        var messages: [(role: String, content: String)] = [("system", system)]
+        let gitLine = context.gitStatus.map { "Git: \($0.branch)\($0.isDirty ? " (dirty)" : "")" } ?? "Git: none"
+        let recentSummary = formatRecentBlocks(context.recentBlocks)
+
+        for (idx, turn) in turns.enumerated() {
+            let trimmed = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if turn.role == "user" {
+                var content = ""
+                if idx == 0 {
+                    content += "Context: CWD=\(context.currentDirectory), \(gitLine)\n"
+                    if !recentSummary.isEmpty && recentSummary != "(none)" {
+                        content += "Recent commands:\n\(recentSummary)\n"
+                    }
+                }
+                if let snap = turn.screenContext?.trimmingCharacters(in: .whitespacesAndNewlines), !snap.isEmpty {
+                    content += "[Terminal Screen Snapshot]\n```\n\(snap)\n```\n\n"
+                }
+                content += trimmed
+                messages.append(("user", content))
+            } else {
+                messages.append((turn.role, trimmed))
+            }
+        }
+        return streamMessages(messages)
     }
 
     /// Runs a minimal live completion request to verify endpoint, API key, model name, and parameter compatibility.
@@ -205,14 +265,18 @@ public struct OpenAICompatibleProvider: LLMProvider {
     }
 
     private func streamChat(system: String, user: String) -> AsyncThrowingStream<AIStreamChunk, Error> {
+        streamMessages([("system", system), ("user", user)])
+    }
+
+    private func streamMessages(_ messages: [(role: String, content: String)]) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let cfg = config
+        let requestMessages = messages.map { ChatCompletionRequest.Message(role: $0.role, content: $0.content) }
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     try await Self.performStreamRequest(
                         cfg: cfg,
-                        system: system,
-                        user: user,
+                        messages: requestMessages,
                         continuation: continuation
                     )
                     continuation.yield(.completed)
@@ -229,8 +293,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
 
     private static func performStreamRequest(
         cfg: OpenAICompatibleConfig,
-        system: String,
-        user: String,
+        messages: [ChatCompletionRequest.Message],
         continuation: AsyncThrowingStream<AIStreamChunk, Error>.Continuation
     ) async throws {
         let endpoint = chatCompletionsEndpoint(for: cfg.baseURL)
@@ -246,10 +309,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
         let payload = ChatCompletionRequest(
             model: cfg.model,
             stream: true,
-            messages: [
-                .init(role: "system", content: system),
-                .init(role: "user", content: user)
-            ]
+            messages: messages
         )
         request.httpBody = try JSONEncoder().encode(payload)
 

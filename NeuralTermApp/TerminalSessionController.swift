@@ -245,6 +245,7 @@ final class AIAssistantBlock: Identifiable {
     var errorMessage: String?
     var redactionCount: Int = 0
     var observations: [OpenAICompatibleProvider.AgentObservation] = []
+    var turns: [OpenAICompatibleProvider.AIConversationTurn] = []
 
     init(prompt: String, modelName: String, createdAt: Date = Date()) {
         self.prompt = prompt
@@ -293,6 +294,8 @@ final class TerminalSessionController: Identifiable {
     var isRawCommandOverlayOpen: Bool = false
     var rawAIPromptText: String = ""
     var rawGeneratedCommand: String = ""
+    var rawConversation: [OpenAICompatibleProvider.AIConversationTurn] = []
+    var rawLastSnapshottedScreen: String = ""
     var isGeneratingRawAI: Bool = false
     var rawAIError: String?
 
@@ -762,6 +765,9 @@ final class TerminalSessionController: Identifiable {
 
     func generateInlineCommand(from prompt: String) {
         let aiBlock = AIAssistantBlock(prompt: prompt, modelName: settings.modelName)
+        aiBlock.turns = [
+            OpenAICompatibleProvider.AIConversationTurn(role: "user", text: prompt)
+        ]
         aiBlocks.append(aiBlock)
 
         guard let provider = settings.makeProvider() else {
@@ -776,7 +782,7 @@ final class TerminalSessionController: Identifiable {
         inlineAIError = nil
 
         aiTask = Task { [weak self] in
-            await self?.executeAgentTurn(for: aiBlock, goal: prompt, provider: provider)
+            await self?.executeConversationTurn(for: aiBlock, provider: provider)
             self?.isGeneratingInlineAI = false
         }
     }
@@ -790,21 +796,19 @@ final class TerminalSessionController: Identifiable {
         }
 
         aiTask?.cancel()
-        aiBlock.observations.append(
-            OpenAICompatibleProvider.AgentObservation(
-                command: "用户追问: \(trimmed)",
-                exitCode: 0,
-                output: aiBlock.responseText
-            )
-        )
+        if aiBlock.turns.isEmpty {
+            aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: aiBlock.prompt))
+            if !aiBlock.responseText.isEmpty {
+                aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "assistant", text: aiBlock.responseText))
+            }
+        }
+        aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: trimmed))
         aiBlock.isLoading = true
         aiBlock.errorMessage = nil
-        aiBlock.responseText = ""
         aiBlock.thinkingChars = 0
 
-        let combinedGoal = "\(aiBlock.prompt)\n补充追问: \(trimmed)"
         aiTask = Task { [weak self] in
-            await self?.executeAgentTurn(for: aiBlock, goal: combinedGoal, provider: provider)
+            await self?.executeConversationTurn(for: aiBlock, provider: provider)
         }
     }
 
@@ -894,16 +898,28 @@ final class TerminalSessionController: Identifiable {
                 )
             )
 
-            aiBlock.responseText = ""
+            let observationMsg = """
+            已执行命令 `$ \(cleanCmd)`（退出码: \(capturedBlock?.exitCode.map(String.init) ?? "未知")），输出如下：
+            ```
+            \(redacted.text)
+            ```
+            请基于上述结果继续分析，或给出下一步建议。
+            """
+            if aiBlock.turns.isEmpty {
+                aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: aiBlock.prompt))
+                if !aiBlock.responseText.isEmpty && !aiBlock.responseText.hasPrefix("正在执行") {
+                    aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "assistant", text: aiBlock.responseText))
+                }
+            }
+            aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: observationMsg))
             aiBlock.thinkingChars = 0
 
-            await self.executeAgentTurn(for: aiBlock, goal: aiBlock.prompt, provider: provider)
+            await self.executeConversationTurn(for: aiBlock, provider: provider)
         }
     }
 
-    private func executeAgentTurn(
+    private func executeConversationTurn(
         for aiBlock: AIAssistantBlock,
-        goal: String,
         provider: OpenAICompatibleProvider
     ) async {
         let context = contextBuilder.build(
@@ -914,19 +930,28 @@ final class TerminalSessionController: Identifiable {
         aiBlock.redactionCount += context.redactionCount
         lastRedactionCount = aiBlock.redactionCount
 
+        let assistantTurnID = UUID()
+        aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(id: assistantTurnID, role: "assistant", text: ""))
+        let assistantIdx = aiBlock.turns.count - 1
+
         var accumulated = ""
         do {
-            for try await chunk in provider.streamAgentStep(
-                goal: goal,
-                observations: aiBlock.observations,
-                context: context
+            let promptTurns = Array(aiBlock.turns.dropLast())
+            for try await chunk in provider.streamConversation(
+                turns: promptTurns,
+                context: context,
+                isRemoteScreen: false
             ) {
                 switch chunk {
                 case .thinking(let t):
                     aiBlock.thinkingChars += t.count
                 case .delta(let text):
                     accumulated += text
-                    aiBlock.responseText = Self.stripThinkOnly(accumulated)
+                    let cleaned = Self.stripThinkOnly(accumulated)
+                    aiBlock.responseText = cleaned
+                    if aiBlock.turns.indices.contains(assistantIdx) {
+                        aiBlock.turns[assistantIdx].text = cleaned
+                    }
                 case .completed:
                     break
                 }
@@ -934,6 +959,9 @@ final class TerminalSessionController: Identifiable {
             let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
             if !finalText.isEmpty {
                 aiBlock.responseText = finalText
+                if aiBlock.turns.indices.contains(assistantIdx) {
+                    aiBlock.turns[assistantIdx].text = finalText
+                }
                 aiBlock.isLoading = false
 
                 // Optional safe auto-run for read-only commands (capped at 3 automatic steps)
@@ -946,17 +974,20 @@ final class TerminalSessionController: Identifiable {
                 }
                 return
             } else {
+                aiBlock.turns.removeAll { $0.id == assistantTurnID }
                 aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
             }
         } catch is CancellationError {
+            aiBlock.turns.removeAll { $0.id == assistantTurnID && $0.text.isEmpty }
             aiBlock.errorMessage = "已取消"
         } catch {
+            aiBlock.turns.removeAll { $0.id == assistantTurnID && $0.text.isEmpty }
             aiBlock.errorMessage = error.localizedDescription
         }
         aiBlock.isLoading = false
     }
 
-    /// Generates a command using live screen + scrollback context when inside SSH / JumpServer / Raw mode.
+    /// Streams multi-turn conversation using live screen + scrollback context inside SSH / JumpServer / Raw mode.
     func generateRawScreenCommand() {
         let prompt = rawAIPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
@@ -966,61 +997,101 @@ final class TerminalSessionController: Identifiable {
         }
 
         aiTask?.cancel()
-        rawGeneratedCommand = ""
+        rawAIPromptText = ""
         rawAIError = nil
         isGeneratingRawAI = true
 
         let screenSnapshotText = emulator.recentPlainText(maxLines: 90)
-        let syntheticScreenBlock = CommandBlock(
-            command: activeBastionProfile?.sshCommandLine ?? "(active interactive/SSH screen)",
-            cwd: activeBastionProfile?.host ?? blockStore.currentDirectory,
-            output: screenSnapshotText,
-            exitCode: nil,
-            isRunning: true
+        let redactor = SecretRedactor()
+        let redactedScreen = redactor.redact(screenSnapshotText)
+        lastRedactionCount = redactedScreen.redactionCount
+
+        let attachedScreen: String? = (redactedScreen.text != rawLastSnapshottedScreen) ? redactedScreen.text : nil
+        if attachedScreen != nil {
+            rawLastSnapshottedScreen = redactedScreen.text
+        }
+
+        rawConversation.append(
+            OpenAICompatibleProvider.AIConversationTurn(
+                role: "user",
+                text: prompt,
+                screenContext: attachedScreen
+            )
         )
+        let assistantID = UUID()
+        rawConversation.append(
+            OpenAICompatibleProvider.AIConversationTurn(id: assistantID, role: "assistant", text: "")
+        )
+        let assistantIndex = rawConversation.count - 1
+        rawGeneratedCommand = ""
 
         let context = contextBuilder.build(
             currentDirectory: activeBastionProfile?.host ?? blockStore.currentDirectory,
             gitStatus: activeBastionProfile == nil ? gitStatus : nil,
-            blocks: [syntheticScreenBlock],
-            targetBlock: syntheticScreenBlock
+            blocks: []
         )
-        lastRedactionCount = context.redactionCount
 
         aiTask = Task { [weak self] in
             guard let self else { return }
             var accumulated = ""
             var thinkingBuffer = ""
             do {
-                for try await chunk in provider.streamCommandSuggestion(prompt: prompt, context: context) {
+                let historyForAPI = Array(self.rawConversation.dropLast())
+                for try await chunk in provider.streamConversation(
+                    turns: historyForAPI,
+                    context: context,
+                    isRemoteScreen: true
+                ) {
                     switch chunk {
                     case .thinking(let t):
                         thinkingBuffer += t
                         if accumulated.isEmpty {
-                            self.rawGeneratedCommand = "思考中…（\(thinkingBuffer.count) 字）"
+                            let placeholder = "思考中…（\(thinkingBuffer.count) 字）"
+                            self.rawGeneratedCommand = placeholder
+                            if self.rawConversation.indices.contains(assistantIndex) {
+                                self.rawConversation[assistantIndex].text = placeholder
+                            }
                         }
                     case .delta(let text):
                         accumulated += text
-                        self.rawGeneratedCommand = Self.stripCodeFencesAndThink(accumulated)
+                        let cleaned = Self.stripThinkOnly(accumulated)
+                        self.rawGeneratedCommand = cleaned
+                        if self.rawConversation.indices.contains(assistantIndex) {
+                            self.rawConversation[assistantIndex].text = cleaned
+                        }
                     case .completed:
                         break
                     }
                 }
-                let finalCmd = Self.stripCodeFencesAndThink(accumulated)
-                if !finalCmd.isEmpty {
-                    self.rawGeneratedCommand = finalCmd
+                let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !finalText.isEmpty {
+                    self.rawGeneratedCommand = finalText
+                    if self.rawConversation.indices.contains(assistantIndex) {
+                        self.rawConversation[assistantIndex].text = finalText
+                    }
                 } else {
+                    self.rawConversation.removeAll { $0.id == assistantID }
                     self.rawGeneratedCommand = ""
                     self.rawAIError = LLMProviderError.emptyResponse.localizedDescription
                 }
             } catch is CancellationError {
-                // ignore
+                self.rawConversation.removeAll { $0.id == assistantID && ($0.text.isEmpty || $0.text.hasPrefix("思考中…")) }
             } catch {
+                self.rawConversation.removeAll { $0.id == assistantID && ($0.text.isEmpty || $0.text.hasPrefix("思考中…")) }
                 self.rawGeneratedCommand = ""
                 self.rawAIError = error.localizedDescription
             }
             self.isGeneratingRawAI = false
         }
+    }
+
+    func clearRawConversation() {
+        aiTask?.cancel()
+        isGeneratingRawAI = false
+        rawConversation.removeAll()
+        rawGeneratedCommand = ""
+        rawLastSnapshottedScreen = ""
+        rawAIError = nil
     }
 
     var extractedRawCommand: String? {
@@ -1036,8 +1107,9 @@ final class TerminalSessionController: Identifiable {
         return cleaned
     }
 
-    func typeRawGeneratedCommand(execute: Bool) {
-        guard let cmd = extractedRawCommand, !cmd.isEmpty else { return }
+    func typeRawGeneratedCommand(command: String? = nil, execute: Bool) {
+        guard let cmd = (command ?? extractedRawCommand)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cmd.isEmpty else { return }
         sendInput(execute ? "\(cmd)\r" : cmd)
         isRawCommandOverlayOpen = false
     }

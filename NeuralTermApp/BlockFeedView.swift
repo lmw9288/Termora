@@ -735,104 +735,149 @@ private struct AIAssistantBlockCard: View {
                 .buttonStyle(.plain)
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("#")
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.blue)
-                Text(aiBlock.prompt)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+            if aiBlock.turns.count <= 2 {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("#")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.blue)
+                    Text(aiBlock.prompt)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+
+                if let error = aiBlock.errorMessage {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(error)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+
+                        Button("检查 AI 模型与接口设置") {
+                            onOpenSettings()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                } else if !aiBlock.responseText.isEmpty {
+                    Text(aiBlock.responseText)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(aiBlock.turns) { turn in
+                        if turn.role == "user" {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("你:")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(.blue)
+                                Text(turn.text)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.top, 2)
+                        } else if !turn.text.isEmpty {
+                            Text(turn.text)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+
+                    if let error = aiBlock.errorMessage {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(error)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.red)
+                                .textSelection(.enabled)
+
+                            Button("检查 AI 模型与接口设置") {
+                                onOpenSettings()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
             }
 
-            if let error = aiBlock.errorMessage {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(error)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
+            if !aiBlock.isLoading, let cmd = suggestedCommand {
+                let isReadOnly = SafeCommandClassifier.isSafeReadOnly(cmd)
+                HStack(spacing: 8) {
+                    Text(isReadOnly ? "只读命令" : "需确认操作")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background((isReadOnly ? Color.green : Color.orange).opacity(0.18), in: Capsule())
+                        .foregroundStyle(isReadOnly ? Color.green : Color.orange)
 
-                    Button("检查 AI 模型与接口设置") {
-                        onOpenSettings()
+                    Button {
+                        onRunAgentStep(cmd)
+                    } label: {
+                        Label("执行并反馈给 AI", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button {
+                        onRunCommand(cmd)
+                    } label: {
+                        Label("仅执行", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        onFillCommand(cmd)
+                    } label: {
+                        Label("填入输入框", systemImage: "arrow.turn.down.left")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-            } else if !aiBlock.responseText.isEmpty {
-                Text(aiBlock.responseText)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 6))
+            }
 
-                if let cmd = suggestedCommand, !aiBlock.isLoading {
-                    let isReadOnly = SafeCommandClassifier.isSafeReadOnly(cmd)
-                    HStack(spacing: 8) {
-                        Text(isReadOnly ? "只读命令" : "需确认操作")
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((isReadOnly ? Color.green : Color.orange).opacity(0.18), in: Capsule())
-                            .foregroundStyle(isReadOnly ? Color.green : Color.orange)
-
-                        Button {
-                            onRunAgentStep(cmd)
-                        } label: {
-                            Label("执行并反馈给 AI", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-
-                        Button {
-                            onRunCommand(cmd)
-                        } label: {
-                            Label("仅执行", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            onFillCommand(cmd)
-                        } label: {
-                            Label("填入输入框", systemImage: "arrow.turn.down.left")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-
-                if !aiBlock.isLoading {
-                    HStack(spacing: 6) {
-                        TextField("继续追问（如：只显示最近 10 行日志）…", text: $followUpText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
-                            .onSubmit {
-                                let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !q.isEmpty else { return }
-                                followUpText = ""
-                                onFollowUp(q)
-                            }
-                        Button("追问") {
+            if !aiBlock.isLoading && (!aiBlock.responseText.isEmpty || aiBlock.turns.count >= 2) {
+                HStack(spacing: 6) {
+                    TextField("继续追问（如：只显示最近 10 行日志）…", text: $followUpText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
+                        .onSubmit {
                             let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !q.isEmpty else { return }
                             followUpText = ""
                             onFollowUp(q)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("追问") {
+                        let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !q.isEmpty else { return }
+                        followUpText = ""
+                        onFollowUp(q)
                     }
-                    .padding(.top, 2)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(followUpText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            } else if aiBlock.isLoading {
+                .padding(.top, 2)
+            } else if aiBlock.isLoading && aiBlock.responseText.isEmpty {
                 Text(aiBlock.thinkingChars > 0 ? "模型思考中，请稍候…" : "已发送请求，等待 \(aiBlock.modelName) 响应…")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)

@@ -1029,27 +1029,27 @@ private struct RawScreenAIOverlay: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(.blue)
-                TextField("基于当前远程屏幕内容生成命令（回车发送）…", text: $session.rawAIPromptText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($isPromptFocused)
-                    .onSubmit {
-                        session.generateRawScreenCommand()
-                    }
+                Text("远程 / 堡垒机 AI 多轮助手 · \(session.settings.modelName)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
 
-                if session.isGeneratingRawAI {
-                    ProgressView().controlSize(.small)
-                    Button("停止") {
-                        session.cancelAI()
+                if session.lastRedactionCount > 0 {
+                    Text("已脱敏 \(session.lastRedactionCount) 处")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+
+                Spacer()
+
+                if !session.rawConversation.isEmpty {
+                    Button {
+                        session.clearRawConversation()
+                    } label: {
+                        Label("新对话", systemImage: "trash")
+                            .font(.system(size: 10.5))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else {
-                    Button("发送") {
-                        session.generateRawScreenCommand()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .controlSize(.mini)
                 }
 
                 Button {
@@ -1061,7 +1061,92 @@ private struct RawScreenAIOverlay: View {
                 .buttonStyle(.plain)
             }
 
-            if session.rawAIPromptText.isEmpty && !session.isGeneratingRawAI && session.rawGeneratedCommand.isEmpty && session.rawAIError == nil {
+            if !session.rawConversation.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(session.rawConversation) { turn in
+                                if turn.role == "user" {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text("你:")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.blue)
+                                        Text(turn.text)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .textSelection(.enabled)
+                                    }
+                                    .padding(.horizontal, 6)
+                                } else {
+                                    let replyText = turn.text
+                                    let cmd = session.extractSuggestedCommand(from: replyText)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(replyText.isEmpty
+                                             ? "正在等待 \(session.settings.modelName) 响应…"
+                                             : replyText)
+                                            .font(.system(size: 12.5, design: .monospaced))
+                                            .foregroundStyle(replyText.isEmpty ? .secondary : .primary)
+                                            .padding(9)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                                            .textSelection(.enabled)
+
+                                        if !replyText.isEmpty && !replyText.hasPrefix("思考中…") {
+                                            HStack(spacing: 8) {
+                                                if let cmd {
+                                                    Text("$ \(cmd)")
+                                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                                        .foregroundStyle(.green)
+                                                        .lineLimit(1)
+
+                                                    Spacer()
+
+                                                    Button("填入终端") {
+                                                        session.typeRawGeneratedCommand(command: cmd, execute: false)
+                                                    }
+                                                    .buttonStyle(.bordered)
+                                                    .controlSize(.mini)
+
+                                                    Button("直接执行") {
+                                                        session.typeRawGeneratedCommand(command: cmd, execute: true)
+                                                    }
+                                                    .buttonStyle(.borderedProminent)
+                                                    .controlSize(.mini)
+                                                } else {
+                                                    Spacer()
+                                                }
+
+                                                Button {
+                                                    NSPasteboard.general.clearContents()
+                                                    NSPasteboard.general.setString(replyText, forType: .string)
+                                                } label: {
+                                                    Image(systemName: "doc.on.doc")
+                                                        .font(.caption2)
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                                .help("复制此回复")
+                                            }
+                                        }
+                                    }
+                                    .id(turn.id)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 280)
+                    .onChange(of: session.rawConversation.last?.text.count ?? 0) { _, _ in
+                        if let lastID = session.rawConversation.last?.id {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: session.rawConversation.count) { _, _ in
+                        if let lastID = session.rawConversation.last?.id {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
+                    }
+                }
+            } else if session.rawAIPromptText.isEmpty && !session.isGeneratingRawAI && session.rawAIError == nil {
                 HStack(spacing: 6) {
                     ForEach(["分析当前屏幕报错", "查找端口占用与进程", "检查磁盘与内存负载"], id: \.self) { quickPrompt in
                         Button(quickPrompt) {
@@ -1082,66 +1167,39 @@ private struct RawScreenAIOverlay: View {
                     .font(.caption)
                     .foregroundStyle(.red)
                     .textSelection(.enabled)
-            } else if session.isGeneratingRawAI || !session.rawGeneratedCommand.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(session.rawGeneratedCommand.isEmpty
-                        ? "已发送请求，等待 \(session.settings.modelName) 响应…"
-                        : session.rawGeneratedCommand)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundStyle(session.rawGeneratedCommand.isEmpty ? .secondary : .primary)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-                        .textSelection(.enabled)
+            }
 
-                    if !session.rawGeneratedCommand.isEmpty {
-                        if let extractedCmd = session.extractedRawCommand {
-                            HStack(spacing: 8) {
-                                Text("$ \(extractedCmd)")
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(.green)
-                                    .lineLimit(2)
-                                    .textSelection(.enabled)
-                                Spacer()
-                                Button("填入终端") {
-                                    session.typeRawGeneratedCommand(execute: false)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+            HStack(spacing: 8) {
+                TextField(
+                    session.rawConversation.isEmpty
+                        ? "基于当前远程屏幕提问（回车发送）…"
+                        : "继续追问（自动附带最新远程屏幕输出，回车发送）…",
+                    text: $session.rawAIPromptText
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 7))
+                .focused($isPromptFocused)
+                .onSubmit {
+                    session.generateRawScreenCommand()
+                }
 
-                                Button("直接执行") {
-                                    session.typeRawGeneratedCommand(execute: true)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-                        }
-
-                        HStack {
-                            if session.lastRedactionCount > 0 {
-                                Text("已自动脱敏 \(session.lastRedactionCount) 处密钥")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                            }
-                            Spacer()
-                            Button("复制回复") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(session.rawGeneratedCommand, forType: .string)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button("抓取最新屏幕重问") {
-                                session.generateRawScreenCommand()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(session.rawAIPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
+                if session.isGeneratingRawAI {
+                    ProgressView().controlSize(.small)
+                    Button("停止") {
+                        session.cancelAI()
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else {
+                    Button("发送") {
+                        session.generateRawScreenCommand()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(session.rawAIPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
