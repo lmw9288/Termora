@@ -316,6 +316,11 @@ final class TerminalSessionController: Identifiable {
     private var hasStarted = false
     private var pendingAutoConnectBastion = false
 
+    // Multi-pane broadcast handlers (wired by WorkspaceStore when broadcast is enabled on a tab)
+    var onBroadcastInput: ((String) -> Void)?
+    var onBroadcastInterrupt: (() -> Void)?
+    var onBroadcastPaste: ((String) -> Void)?
+
     init(
         settings: AISettingsModel,
         bastionStore: BastionStore,
@@ -510,21 +515,30 @@ final class TerminalSessionController: Identifiable {
         renderRevision &+= 1
     }
 
-    func sendInput(_ string: String) {
+    func sendInput(_ string: String, propagateBroadcast: Bool = true) {
         scrollOffset = 0
         pty.write(string)
+        if propagateBroadcast {
+            onBroadcastInput?(string)
+        }
     }
 
-    func sendInterrupt() {
+    func sendInterrupt(propagateBroadcast: Bool = true) {
         pty.write("\u{03}")
+        if propagateBroadcast {
+            onBroadcastInterrupt?()
+        }
     }
 
-    func sendPaste(_ text: String) {
+    func sendPaste(_ text: String, propagateBroadcast: Bool = true) {
         scrollOffset = 0
         if emulator.isBracketedPasteMode {
             pty.write("\u{1B}[200~\(text)\u{1B}[201~")
         } else {
             pty.write(text)
+        }
+        if propagateBroadcast {
+            onBroadcastPaste?(text)
         }
     }
 

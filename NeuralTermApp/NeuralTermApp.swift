@@ -69,6 +69,16 @@ struct NeuralTermApp: App {
                 }
                 .keyboardShortcut("]", modifiers: .command)
 
+                Button("最大化 / 还原当前窗格") {
+                    workspace.toggleActivePaneZoom()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Button("广播输入到同页全部窗格") {
+                    workspace.toggleBroadcastInput()
+                }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+
                 Button("关闭当前窗格/标签") {
                     workspace.closeActivePane()
                 }
@@ -165,16 +175,48 @@ private struct WorkspaceRootView: View {
                 minimalTabBar
                 Divider().opacity(0.18)
 
-                SplitNodeContainerView(
-                    node: workspace.activeTab.root,
-                    focusedPaneID: workspace.activeTab.focusedPaneID,
-                    onFocusPane: { id in
-                        workspace.activeTab.focusedPaneID = id
-                    },
-                    onSaveSnippet: { block in
-                        workspace.snippetStore.saveFromCommand(block.command) != nil
+                if workspace.activeTab.isBroadcastInput && workspace.activeTab.root.allSessions.count > 1 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        Text("广播输入已开启 · 当前同标签 \(workspace.activeTab.root.allSessions.count) 个窗格正在同步接收键入/粘贴/Ctrl+C")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("关闭广播 (⌘⇧B)") {
+                            workspace.toggleBroadcastInput()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
-                )
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.orange.opacity(0.14))
+                }
+
+                if workspace.activeTab.isPaneZoomed {
+                    TerminalPaneContainerView(
+                        session: workspace.activeTab.focusedSession,
+                        isFocusedPane: true,
+                        onFocused: {},
+                        onSaveSnippet: { block in
+                            workspace.snippetStore.saveFromCommand(block.command) != nil
+                        }
+                    )
+                    .id(workspace.activeTab.focusedSession.id)
+                } else {
+                    SplitNodeContainerView(
+                        node: workspace.activeTab.root,
+                        focusedPaneID: workspace.activeTab.focusedPaneID,
+                        onFocusPane: { id in
+                            workspace.activeTab.focusedPaneID = id
+                        },
+                        onSaveSnippet: { block in
+                            workspace.snippetStore.saveFromCommand(block.command) != nil
+                        }
+                    )
+                }
             }
         }
         .sheet(isPresented: $showSettingsSheet) {
@@ -283,6 +325,30 @@ private struct WorkspaceRootView: View {
                 }
                 .buttonStyle(.plain)
                 .help("上下分屏 (⌘⇧D)")
+
+                if workspace.activeTab.root.allSessions.count > 1 {
+                    Button {
+                        workspace.toggleActivePaneZoom()
+                    } label: {
+                        Image(systemName: workspace.activeTab.isPaneZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(workspace.activeTab.isPaneZoomed ? Color.blue : Color.secondary)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .help("最大化 / 还原当前分屏窗格 (⌘⇧M)")
+
+                    Button {
+                        workspace.toggleBroadcastInput()
+                    } label: {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(workspace.activeTab.isBroadcastInput ? Color.orange : Color.secondary)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .help("同步广播输入到同页全部窗格 (⌘⇧B)")
+                }
 
                 Button {
                     workspace.activeSession.toggleDisplayMode()
@@ -451,10 +517,17 @@ private struct WorkspaceRootView: View {
             if tab.customTitle != nil {
                 Button("恢复自动标题") {
                     tab.customTitle = nil
+                    workspace.saveLayout()
                 }
+            }
+            Button("复制标签页") {
+                workspace.duplicateTab(tab.id)
             }
             if workspace.tabs.count > 1 {
                 Divider()
+                Button("关闭其他标签页") {
+                    workspace.closeOtherTabs(except: tab.id)
+                }
                 Button("关闭标签页", role: .destructive) {
                     workspace.closeTab(tab.id)
                 }
@@ -470,6 +543,7 @@ private struct WorkspaceRootView: View {
                     .onSubmit {
                         let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         target.customTitle = trimmed.isEmpty ? nil : trimmed
+                        workspace.saveLayout()
                         renamingTab = nil
                     }
                 HStack {
@@ -477,6 +551,7 @@ private struct WorkspaceRootView: View {
                     Button("确定") {
                         let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         target.customTitle = trimmed.isEmpty ? nil : trimmed
+                        workspace.saveLayout()
                         renamingTab = nil
                     }
                     .buttonStyle(.borderedProminent)
@@ -747,6 +822,13 @@ private struct RawScreenAIOverlay: View {
                                     .foregroundStyle(.orange)
                             }
                             Spacer()
+                            Button("复制") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(session.rawGeneratedCommand, forType: .string)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
                             Button("键入终端") {
                                 session.typeRawGeneratedCommand(execute: false)
                             }
@@ -772,6 +854,10 @@ private struct RawScreenAIOverlay: View {
         .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
         .onAppear {
             isPromptFocused = true
+        }
+        .onKeyPress(.escape) {
+            session.isRawCommandOverlayOpen = false
+            return .handled
         }
     }
 }

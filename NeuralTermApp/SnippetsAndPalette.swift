@@ -263,6 +263,30 @@ struct CommandPaletteSheet: View {
             dismiss()
         })
 
+        if workspace.activeTab.root.allSessions.count > 1 {
+            list.append(.action(
+                id: "zoom-pane",
+                title: workspace.activeTab.isPaneZoomed ? "还原分屏窗格布局" : "最大化当前分屏窗格",
+                subtitle: "临时放大当前焦点的分屏终端",
+                icon: workspace.activeTab.isPaneZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                shortcut: "⌘⇧M"
+            ) {
+                workspace.toggleActivePaneZoom()
+                dismiss()
+            })
+
+            list.append(.action(
+                id: "broadcast-input",
+                title: workspace.activeTab.isBroadcastInput ? "关闭同页广播输入" : "开启同页广播输入",
+                subtitle: "同步发送按键与命令到当前标签所有分屏窗格",
+                icon: "dot.radiowaves.left.and.right",
+                shortcut: "⌘⇧B"
+            ) {
+                workspace.toggleBroadcastInput()
+                dismiss()
+            })
+        }
+
         list.append(.action(
             id: "new-tab",
             title: "新建终端标签页",

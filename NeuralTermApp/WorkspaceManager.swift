@@ -1,10 +1,26 @@
+import AppKit
 import Foundation
 import NeuralTermCore
 import Observation
 
-public enum SplitAxis: Sendable {
-    case horizontal // side-by-side (left | right)
-    case vertical   // stacked (top / bottom)
+public enum SplitAxis: String, Codable, Sendable {
+    case horizontal = "horizontal" // side-by-side (left | right)
+    case vertical = "vertical"     // stacked (top / bottom)
+}
+
+private indirect enum PersistedSplitNode: Codable {
+    case leaf(cwd: String, isClassicRaw: Bool)
+    case split(axis: SplitAxis, first: PersistedSplitNode, second: PersistedSplitNode)
+}
+
+private struct PersistedTab: Codable {
+    let customTitle: String?
+    let root: PersistedSplitNode
+}
+
+private struct PersistedWorkspace: Codable {
+    let tabs: [PersistedTab]
+    let selectedTabIndex: Int
 }
 
 indirect enum SplitNode: Identifiable {
@@ -77,10 +93,18 @@ final class TerminalTab: Identifiable {
     var root: SplitNode
     var focusedPaneID: UUID
     var customTitle: String?
+    var isPaneZoomed: Bool = false
+    var isBroadcastInput: Bool = false
 
     init(initialSession: TerminalSessionController) {
         self.root = .leaf(initialSession)
         self.focusedPaneID = initialSession.id
+    }
+
+    init(root: SplitNode, customTitle: String?) {
+        self.root = root
+        self.focusedPaneID = root.allSessions.first!.id
+        self.customTitle = customTitle
     }
 
     var focusedSession: TerminalSessionController {
@@ -108,17 +132,46 @@ final class TerminalTab: Identifiable {
 @MainActor
 @Observable
 final class WorkspaceStore {
+    private static let layoutStorageKey = "NeuralTerm.WorkspaceLayout.v1"
+
     let aiSettings = AISettingsModel()
     let bastionStore = BastionStore()
     let snippetStore = SnippetStore()
     var tabs: [TerminalTab] = []
-    var selectedTabID: UUID
+    var selectedTabID: UUID {
+        didSet { saveLayout() }
+    }
 
     init() {
-        let firstSession = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore)
-        let firstTab = TerminalTab(initialSession: firstSession)
-        self.tabs = [firstTab]
-        self.selectedTabID = firstTab.id
+        if let restored = Self.loadPersistedWorkspace(), !restored.tabs.isEmpty {
+            var loadedTabs: [TerminalTab] = []
+            for savedTab in restored.tabs {
+                let node = Self.buildSplitNode(from: savedTab.root, settings: aiSettings, bastionStore: bastionStore)
+                loadedTabs.append(TerminalTab(root: node, customTitle: savedTab.customTitle))
+            }
+            self.tabs = loadedTabs
+            let clampedIdx = min(max(0, restored.selectedTabIndex), loadedTabs.count - 1)
+            self.selectedTabID = loadedTabs[clampedIdx].id
+        } else {
+            let firstSession = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore)
+            let firstTab = TerminalTab(initialSession: firstSession)
+            self.tabs = [firstTab]
+            self.selectedTabID = firstTab.id
+        }
+
+        for tab in tabs {
+            refreshBroadcastHandlers(for: tab)
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.saveLayout()
+            }
+        }
     }
 
     var activeTab: TerminalTab {
@@ -133,8 +186,39 @@ final class WorkspaceStore {
         let cwd = activeSession.blockStore.currentDirectory
         let session = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
         let tab = TerminalTab(initialSession: session)
+        refreshBroadcastHandlers(for: tab)
         tabs.append(tab)
         selectedTabID = tab.id
+        saveLayout()
+    }
+
+    func duplicateTab(_ id: UUID) {
+        guard let target = tabs.first(where: { $0.id == id }) else { return }
+        let cwd = target.focusedSession.blockStore.currentDirectory
+        let session = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
+        let copy = TerminalTab(initialSession: session)
+        refreshBroadcastHandlers(for: copy)
+        if let idx = tabs.firstIndex(where: { $0.id == id }) {
+            tabs.insert(copy, at: idx + 1)
+        } else {
+            tabs.append(copy)
+        }
+        selectedTabID = copy.id
+        saveLayout()
+    }
+
+    func closeOtherTabs(except keepID: UUID) {
+        guard tabs.count > 1 else { return }
+        for tab in tabs where tab.id != keepID {
+            for s in tab.root.allSessions {
+                s.shutdown()
+            }
+        }
+        tabs.removeAll { $0.id != keepID }
+        if let kept = tabs.first {
+            selectedTabID = kept.id
+        }
+        saveLayout()
     }
 
     func connectBastion(_ profile: BastionProfile) {
@@ -144,8 +228,10 @@ final class WorkspaceStore {
             bastionProfile: profile
         )
         let tab = TerminalTab(initialSession: session)
+        refreshBroadcastHandlers(for: tab)
         tabs.append(tab)
         selectedTabID = tab.id
+        saveLayout()
     }
 
     func closeTab(_ id: UUID) {
@@ -156,19 +242,24 @@ final class WorkspaceStore {
         tabs.remove(at: idx)
         if tabs.isEmpty {
             let fresh = TerminalTab(initialSession: TerminalSessionController(settings: aiSettings, bastionStore: bastionStore))
+            refreshBroadcastHandlers(for: fresh)
             tabs = [fresh]
             selectedTabID = fresh.id
         } else if selectedTabID == id {
             selectedTabID = tabs[min(idx, tabs.count - 1)].id
         }
+        saveLayout()
     }
 
     func splitActivePane(axis: SplitAxis) {
         let tab = activeTab
+        tab.isPaneZoomed = false
         let cwd = tab.focusedSession.blockStore.currentDirectory
         let newSession = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
         tab.root = tab.root.splitting(targetID: tab.focusedPaneID, axis: axis, newSession: newSession)
         tab.focusedPaneID = newSession.id
+        refreshBroadcastHandlers(for: tab)
+        saveLayout()
     }
 
     func closeActivePane() {
@@ -183,7 +274,104 @@ final class WorkspaceStore {
         if let updated = tab.root.removing(targetID: targetID) {
             tab.root = updated
             tab.focusedPaneID = updated.allSessions.first!.id
+            if updated.allSessions.count <= 1 {
+                tab.isPaneZoomed = false
+                tab.isBroadcastInput = false
+            }
+            refreshBroadcastHandlers(for: tab)
         }
+        saveLayout()
+    }
+
+    func toggleActivePaneZoom() {
+        let tab = activeTab
+        guard tab.root.allSessions.count > 1 else {
+            tab.isPaneZoomed = false
+            return
+        }
+        tab.isPaneZoomed.toggle()
+    }
+
+    func toggleBroadcastInput() {
+        let tab = activeTab
+        guard tab.root.allSessions.count > 1 else {
+            tab.isBroadcastInput = false
+            return
+        }
+        tab.isBroadcastInput.toggle()
+    }
+
+    func refreshBroadcastHandlers(for tab: TerminalTab) {
+        let sessions = tab.root.allSessions
+        for session in sessions {
+            session.onBroadcastInput = { [weak tab, weak session] text in
+                guard let tab, let session, tab.isBroadcastInput else { return }
+                for peer in tab.root.allSessions where peer.id != session.id {
+                    peer.sendInput(text, propagateBroadcast: false)
+                }
+            }
+            session.onBroadcastInterrupt = { [weak tab, weak session] in
+                guard let tab, let session, tab.isBroadcastInput else { return }
+                for peer in tab.root.allSessions where peer.id != session.id {
+                    peer.sendInterrupt(propagateBroadcast: false)
+                }
+            }
+            session.onBroadcastPaste = { [weak tab, weak session] text in
+                guard let tab, let session, tab.isBroadcastInput else { return }
+                for peer in tab.root.allSessions where peer.id != session.id {
+                    peer.sendPaste(text, propagateBroadcast: false)
+                }
+            }
+        }
+    }
+
+    func saveLayout() {
+        let persistedTabs = tabs.map { tab in
+            PersistedTab(
+                customTitle: tab.customTitle,
+                root: Self.persistSplitNode(tab.root)
+            )
+        }
+        let selectedIdx = tabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
+        let payload = PersistedWorkspace(tabs: persistedTabs, selectedTabIndex: selectedIdx)
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: Self.layoutStorageKey)
+        }
+    }
+
+    private static func persistSplitNode(_ node: SplitNode) -> PersistedSplitNode {
+        switch node {
+        case .leaf(let session):
+            return .leaf(cwd: session.blockStore.currentDirectory, isClassicRaw: session.isClassicRawMode)
+        case .split(_, let axis, let first, let second):
+            return .split(axis: axis, first: persistSplitNode(first), second: persistSplitNode(second))
+        }
+    }
+
+    private static func buildSplitNode(
+        from persisted: PersistedSplitNode,
+        settings: AISettingsModel,
+        bastionStore: BastionStore
+    ) -> SplitNode {
+        switch persisted {
+        case .leaf(let cwd, let isClassicRaw):
+            let validCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
+            let session = TerminalSessionController(settings: settings, bastionStore: bastionStore, initialDirectory: validCWD)
+            session.isClassicRawMode = isClassicRaw
+            return .leaf(session)
+        case .split(let axis, let first, let second):
+            return .split(
+                id: UUID(),
+                axis: axis,
+                first: buildSplitNode(from: first, settings: settings, bastionStore: bastionStore),
+                second: buildSplitNode(from: second, settings: settings, bastionStore: bastionStore)
+            )
+        }
+    }
+
+    private static func loadPersistedWorkspace() -> PersistedWorkspace? {
+        guard let data = UserDefaults.standard.data(forKey: layoutStorageKey) else { return nil }
+        return try? JSONDecoder().decode(PersistedWorkspace.self, from: data)
     }
 
     func focusNextPane() {
