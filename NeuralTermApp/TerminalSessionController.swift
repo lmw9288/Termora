@@ -1023,9 +1023,21 @@ final class TerminalSessionController: Identifiable {
         }
     }
 
+    var extractedRawCommand: String? {
+        if let fenced = extractSuggestedCommand(from: rawGeneratedCommand) {
+            return fenced
+        }
+        let cleaned = Self.stripCodeFences(rawGeneratedCommand).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty,
+              !cleaned.contains("\n"),
+              !cleaned.hasPrefix("思考中…") else {
+            return nil
+        }
+        return cleaned
+    }
+
     func typeRawGeneratedCommand(execute: Bool) {
-        let cmd = Self.stripCodeFences(rawGeneratedCommand).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cmd.isEmpty else { return }
+        guard let cmd = extractedRawCommand, !cmd.isEmpty else { return }
         sendInput(execute ? "\(cmd)\r" : cmd)
         isRawCommandOverlayOpen = false
     }

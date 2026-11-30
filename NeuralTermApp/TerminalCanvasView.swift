@@ -636,6 +636,10 @@ final class TerminalCanvasNSView: NSView {
         session.askAIWithSelection(text)
     }
 
+    @objc private func openRawAIAction(_ sender: Any?) {
+        session.activateAIHelper()
+    }
+
     @objc private func clearScreenAction(_ sender: Any?) {
         session.clearTerminal()
     }
@@ -676,6 +680,9 @@ final class TerminalCanvasNSView: NSView {
         if let selected = selectedString(), !selected.isEmpty {
             menu.addItem(NSMenuItem(title: "复制", action: #selector(copy(_:)), keyEquivalent: ""))
             menu.addItem(NSMenuItem(title: "选中内容问 AI", action: #selector(askAIWithSelection(_:)), keyEquivalent: ""))
+            menu.addItem(.separator())
+        } else {
+            menu.addItem(NSMenuItem(title: "用当前屏幕问 AI (⌘K)", action: #selector(openRawAIAction(_:)), keyEquivalent: ""))
             menu.addItem(.separator())
         }
         menu.addItem(NSMenuItem(title: "全选可见屏幕", action: #selector(selectAll(_:)), keyEquivalent: ""))
