@@ -1,0 +1,354 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1E2FA9E6274AFA287EB57F16 /* NeuralTermApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D0893AA659946870E150938 /* NeuralTermApp.swift */; };
+		23551E23F3AFEAFFC285BCB2 /* NeuralTermCore in Frameworks */ = {isa = PBXBuildFile; productRef = 499B11429BFE74984211D5A3 /* NeuralTermCore */; };
+		69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */; };
+		786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */; };
+		F2FE2B9ECFC7B08733C582D6 /* CommandBlocksSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B47C9C3B6D4186FEFDA4BD14 /* CommandBlocksSidebar.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0D0893AA659946870E150938 /* NeuralTermApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeuralTermApp.swift; sourceTree = "<group>"; };
+		656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalCanvasView.swift; sourceTree = "<group>"; };
+		7931E78054C373523AEFDF30 /* NeuralTermCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NeuralTermCore; path = Packages/NeuralTermCore; sourceTree = SOURCE_ROOT; };
+		8CB86862113120E9106364EE /* NeuralTerm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NeuralTerm.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B47C9C3B6D4186FEFDA4BD14 /* CommandBlocksSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandBlocksSidebar.swift; sourceTree = "<group>"; };
+		CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionController.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		6006DE27BDCDC7F78E1A8553 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				23551E23F3AFEAFFC285BCB2 /* NeuralTermCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		36674F2C95FCC83AB381E8FF = {
+			isa = PBXGroup;
+			children = (
+				7CFB0ADED7148FD254433A86 /* NeuralTermApp */,
+				7E9DC73092C0094C0F5DEB07 /* Packages */,
+				DE9D81E72680A5CE6DE38CBD /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		7CFB0ADED7148FD254433A86 /* NeuralTermApp */ = {
+			isa = PBXGroup;
+			children = (
+				B47C9C3B6D4186FEFDA4BD14 /* CommandBlocksSidebar.swift */,
+				0D0893AA659946870E150938 /* NeuralTermApp.swift */,
+				656F1C877FE936AD788463D4 /* TerminalCanvasView.swift */,
+				CBE77A54D9B578BA60CFC77F /* TerminalSessionController.swift */,
+			);
+			path = NeuralTermApp;
+			sourceTree = "<group>";
+		};
+		7E9DC73092C0094C0F5DEB07 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				7931E78054C373523AEFDF30 /* NeuralTermCore */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		DE9D81E72680A5CE6DE38CBD /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				8CB86862113120E9106364EE /* NeuralTerm.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4936F0D857573DD2C640DE7D /* NeuralTerm */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 828F90EF715EB5A2938B96C0 /* Build configuration list for PBXNativeTarget "NeuralTerm" */;
+			buildPhases = (
+				2B4292047A1ABEA57580442F /* Sources */,
+				6006DE27BDCDC7F78E1A8553 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NeuralTerm;
+			packageProductDependencies = (
+				499B11429BFE74984211D5A3 /* NeuralTermCore */,
+			);
+			productName = NeuralTerm;
+			productReference = 8CB86862113120E9106364EE /* NeuralTerm.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		33B65E145AACD171BD1150D2 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					4936F0D857573DD2C640DE7D = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 25923A6BC0A0966355BBE4F0 /* Build configuration list for PBXProject "NeuralTerm" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 36674F2C95FCC83AB381E8FF;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				34BC310B425985F7759541A9 /* XCLocalSwiftPackageReference "Packages/NeuralTermCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = DE9D81E72680A5CE6DE38CBD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4936F0D857573DD2C640DE7D /* NeuralTerm */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2B4292047A1ABEA57580442F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2FE2B9ECFC7B08733C582D6 /* CommandBlocksSidebar.swift in Sources */,
+				1E2FA9E6274AFA287EB57F16 /* NeuralTermApp.swift in Sources */,
+				786CA1F903E488CA44456D50 /* TerminalCanvasView.swift in Sources */,
+				69A5AD4BF9513B46C192AB6B /* TerminalSessionController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		12704B61400A77DC76EE9C05 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = NeuralTerm;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.neuralterm.app;
+				PRODUCT_NAME = NeuralTerm;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		3B898A4DB20C420CD2628D54 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A0F170CEE6C665F3E64C3AB4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		FBFCA8E0750B32E6B906947D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = NeuralTerm;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.neuralterm.app;
+				PRODUCT_NAME = NeuralTerm;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		25923A6BC0A0966355BBE4F0 /* Build configuration list for PBXProject "NeuralTerm" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3B898A4DB20C420CD2628D54 /* Debug */,
+				A0F170CEE6C665F3E64C3AB4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		828F90EF715EB5A2938B96C0 /* Build configuration list for PBXNativeTarget "NeuralTerm" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FBFCA8E0750B32E6B906947D /* Debug */,
+				12704B61400A77DC76EE9C05 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		34BC310B425985F7759541A9 /* XCLocalSwiftPackageReference "Packages/NeuralTermCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/NeuralTermCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		499B11429BFE74984211D5A3 /* NeuralTermCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = NeuralTermCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 33B65E145AACD171BD1150D2 /* Project object */;
+}
