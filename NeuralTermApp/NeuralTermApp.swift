@@ -58,7 +58,7 @@ struct NeuralTermApp: App {
                 Divider()
 
                 Button("切换 Block 流 / 纯直通模式") {
-                    workspace.activeSession.isClassicRawMode.toggle()
+                    workspace.activeSession.toggleDisplayMode()
                 }
                 .keyboardShortcut("\\", modifiers: .command)
 
@@ -196,7 +196,7 @@ private struct WorkspaceRootView: View {
                 .help("上下分屏 (⌘⇧D)")
 
                 Button {
-                    workspace.activeSession.isClassicRawMode.toggle()
+                    workspace.activeSession.toggleDisplayMode()
                 } label: {
                     HStack(spacing: 4) {
                         if workspace.activeSession.isAutoPassthroughActive && !workspace.activeSession.isClassicRawMode {

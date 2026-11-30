@@ -182,7 +182,7 @@ final class TerminalSessionController: Identifiable {
     }
 
     var shouldShowRawTerminal: Bool {
-        isClassicRawMode || isAutoPassthroughActive || blockStore.isAlternateScreenActive || activeBastionProfile != nil
+        isClassicRawMode || isAutoPassthroughActive || blockStore.isAlternateScreenActive
     }
 
     var isCommandCurrentlyExecuting: Bool {
@@ -284,13 +284,26 @@ final class TerminalSessionController: Identifiable {
         termios: (echo: Bool, canonical: Bool)?,
         screenTail: String
     ) {
-        let isInteractiveTermios = termios.map { !$0.echo || !$0.canonical } ?? false
+        let activeBlock = blockStore.activeBlock
+        let isRunningCmd = (activeBlock?.isRunning == true)
+
         let isInteractiveCommand: Bool = {
-            guard let active = blockStore.activeBlock, active.isRunning else { return false }
-            return InteractiveCommandClassifier.isInteractiveOrRemote(active.command)
+            guard isRunningCmd, let cmd = activeBlock?.command else { return false }
+            return InteractiveCommandClassifier.isInteractiveOrRemote(cmd)
         }()
 
-        let nextPassthrough = blockStore.isAlternateScreenActive || isInteractiveTermios || isInteractiveCommand
+        // NOTE: zsh ZLE sets ECHO=0, ICANON=0 while waiting at an idle prompt.
+        // Only inspect termios while an actual foreground command is running!
+        let isInteractiveTermios: Bool = {
+            guard isRunningCmd, let activeBlock, let termios else { return false }
+            if !termios.echo {
+                return true
+            }
+            let elapsed = Date().timeIntervalSince(activeBlock.startedAt)
+            return !termios.canonical && elapsed >= 0.15
+        }()
+
+        let nextPassthrough = blockStore.isAlternateScreenActive || isInteractiveCommand || isInteractiveTermios
         if nextPassthrough != isAutoPassthroughActive {
             isAutoPassthroughActive = nextPassthrough
         }
@@ -299,6 +312,15 @@ final class TerminalSessionController: Identifiable {
             detectedBastionPrompt = BastionPromptDetector.detect(in: screenTail)
         } else {
             detectedBastionPrompt = nil
+        }
+    }
+
+    func toggleDisplayMode() {
+        if shouldShowRawTerminal {
+            isClassicRawMode = false
+            isAutoPassthroughActive = false
+        } else {
+            isClassicRawMode = true
         }
     }
 
