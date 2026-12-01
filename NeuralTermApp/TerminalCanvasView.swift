@@ -26,7 +26,7 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
             nsView.session = session
         }
         nsView.onFocused = onFocused
-        nsView.updateFontIfNeeded(CGFloat(session.settings.fontSize))
+        nsView.updateFontIfNeeded(size: CGFloat(session.settings.fontSize), fontName: session.settings.fontName)
         nsView.ensureSessionStarted()
         nsView.scheduleCoalescedRedraw()
         if isFocusedPane
@@ -48,6 +48,7 @@ final class TerminalCanvasNSView: NSView {
     var onFocused: () -> Void
 
     private var currentFontSize: CGFloat
+    private var currentFontName: String
     private var baseFont: NSFont
     private var boldFont: NSFont
     private var italicFont: NSFont
@@ -70,8 +71,17 @@ final class TerminalCanvasNSView: NSView {
     // Mouse selection state
     private var selectionAnchor: GridPosition?
     private var selectionEnd: GridPosition?
+    private var hasTextSelection = false
     private var pointerTrackingArea: NSTrackingArea?
     private var contextMenuURL: URL?
+
+    private enum SelectionCategory: Equatable {
+        case whitespace
+        case word
+        case punctuation
+    }
+
+    private static let terminalWordPunctuation = CharacterSet(charactersIn: "_./~:@+-=%#")
 
     // Metal GPU renderer (with transparent fallback to CGContext if unavailable)
     private var metalView: PassthroughMTKView?
@@ -83,8 +93,10 @@ final class TerminalCanvasNSView: NSView {
         self.onFocused = onFocused
 
         let fontSize = CGFloat(session.settings.fontSize)
+        let fontName = session.settings.fontName
         self.currentFontSize = fontSize
-        let metrics = Self.buildFontMetrics(size: fontSize)
+        self.currentFontName = fontName
+        let metrics = Self.buildFontMetrics(size: fontSize, fontName: fontName)
         self.baseFont = metrics.base
         self.boldFont = metrics.bold
         self.italicFont = metrics.italic
@@ -109,13 +121,17 @@ final class TerminalCanvasNSView: NSView {
             addSubview(mtk)
             self.metalView = mtk
             self.metalRenderer = renderer
+            renderer.atlas.onGlyphReady = { [weak self] in
+                self?.scheduleCoalescedRedraw()
+            }
         }
     }
 
-    func updateFontIfNeeded(_ newSize: CGFloat) {
-        guard abs(newSize - currentFontSize) > 0.1 else { return }
+    func updateFontIfNeeded(size newSize: CGFloat, fontName newFontName: String) {
+        guard abs(newSize - currentFontSize) > 0.1 || newFontName != currentFontName else { return }
         currentFontSize = newSize
-        let metrics = Self.buildFontMetrics(size: newSize)
+        currentFontName = newFontName
+        let metrics = Self.buildFontMetrics(size: newSize, fontName: newFontName)
         baseFont = metrics.base
         boldFont = metrics.bold
         italicFont = metrics.italic
@@ -132,8 +148,9 @@ final class TerminalCanvasNSView: NSView {
         triggerRedraw()
     }
 
-    private static func buildFontMetrics(size: CGFloat) -> (base: NSFont, bold: NSFont, italic: NSFont, cellWidth: CGFloat, cellHeight: CGFloat) {
-        let mono = NSFont(name: "SFMono-Regular", size: size)
+    private static func buildFontMetrics(size: CGFloat, fontName: String) -> (base: NSFont, bold: NSFont, italic: NSFont, cellWidth: CGFloat, cellHeight: CGFloat) {
+        let mono = NSFont(name: fontName, size: size)
+            ?? NSFont(name: TerminalFontSupport.defaultFontName, size: size)
             ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         let bold = NSFontManager.shared.convert(mono, toHaveTrait: .boldFontMask)
         let italic = NSFontManager.shared.convert(mono, toHaveTrait: .italicFontMask)
@@ -146,11 +163,11 @@ final class TerminalCanvasNSView: NSView {
         }
         var advance = CGSize.zero
         CTFontGetAdvancesForGlyphs(ctFont, .horizontal, &glyph, &advance, 1)
-        let cellW = max(6, ceil(advance.width))
+        let cellW = max(6, advance.width)
         let ascender = CTFontGetAscent(ctFont)
         let descender = CTFontGetDescent(ctFont)
         let leading = CTFontGetLeading(ctFont)
-        let cellH = ceil(ascender + descender + leading) + 3
+        let cellH = ceil(ascender + descender + leading) + 1
         return (mono, bold, italic, cellW, cellH)
     }
 
@@ -398,15 +415,19 @@ final class TerminalCanvasNSView: NSView {
 
             // Wide characters (CJK/Emoji) draw individually at their exact cell column so grid alignment stays pixel-locked
             if cell.width == 2 {
-                let attrs = attributesDict(for: cell, theme: theme)
-                (String(cell.character) as NSString).draw(at: NSPoint(x: paddingX + CGFloat(c) * cellWidth, y: yTop + 1), withAttributes: attrs)
+                let font = fontFor(cell.attributes)
+                let rendered = TerminalFontSupport.renderableCharacter(for: cell.character, font: font)
+                var attrs = attributesDict(for: cell, theme: theme)
+                attrs[.font] = font
+                (String(rendered) as NSString).draw(at: NSPoint(x: paddingX + CGFloat(c) * cellWidth, y: yTop + 1), withAttributes: attrs)
                 c += 1
                 continue
             }
 
             // Batch contiguous ASCII / width-1 cells sharing identical styling into one NSAttributedString draw
             let startCol = c
-            var runText = String(cell.character)
+            let font = fontFor(cell.attributes)
+            var runText = String(TerminalFontSupport.renderableCharacter(for: cell.character, font: font))
             let refFG = cell.fg
             let refBG = cell.bg
             let refAttrs = cell.attributes
@@ -414,7 +435,7 @@ final class TerminalCanvasNSView: NSView {
             while c < rowCells.count {
                 let next = rowCells[c]
                 if next.width == 1 && next.fg == refFG && next.bg == refBG && next.attributes == refAttrs && (next.character != " " || refAttrs.contains(.underline) || refAttrs.contains(.strikethrough)) {
-                    runText.append(next.character)
+                    runText.append(TerminalFontSupport.renderableCharacter(for: next.character, font: font))
                     c += 1
                 } else {
                     break
@@ -471,6 +492,18 @@ final class TerminalCanvasNSView: NSView {
             session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)M")
             return
         }
+
+        if event.clickCount >= 3 {
+            selectLine(at: pos)
+            return
+        }
+
+        if event.clickCount == 2 {
+            selectWord(at: pos)
+            return
+        }
+
+        hasTextSelection = false
         selectionAnchor = pos
         selectionEnd = pos
         triggerRedraw()
@@ -537,6 +570,7 @@ final class TerminalCanvasNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        hasTextSelection = true
         selectionEnd = gridPosition(for: convert(event.locationInWindow, from: nil))
         triggerRedraw()
     }
@@ -635,8 +669,77 @@ final class TerminalCanvasNSView: NSView {
         return GridPosition(row: row, col: col)
     }
 
+    private func selectWord(at position: GridPosition) {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        guard snap.visibleRows.indices.contains(position.row) else { return }
+        let rowCells = snap.visibleRows[position.row]
+        guard let clicked = characterSpan(at: position.col, in: rowCells) else { return }
+
+        let category = selectionCategory(for: clicked.character)
+        var startCol = clicked.start
+        var endCol = clicked.end
+
+        while startCol > 0,
+              let previous = characterSpan(at: startCol - 1, in: rowCells),
+              selectionCategory(for: previous.character) == category {
+            startCol = previous.start
+        }
+
+        while endCol + 1 < rowCells.count,
+              let next = characterSpan(at: endCol + 1, in: rowCells),
+              selectionCategory(for: next.character) == category {
+            endCol = next.end
+        }
+
+        selectionAnchor = GridPosition(row: position.row, col: startCol)
+        selectionEnd = GridPosition(row: position.row, col: endCol)
+        hasTextSelection = true
+        triggerRedraw()
+    }
+
+    private func selectLine(at position: GridPosition) {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        guard snap.visibleRows.indices.contains(position.row) else { return }
+        let rowCells = snap.visibleRows[position.row]
+        guard let lastOccupiedColumn = rowCells.indices.last(where: {
+            rowCells[$0].width != 0 && !rowCells[$0].character.isWhitespace
+        }) else { return }
+
+        let lastCell = rowCells[lastOccupiedColumn]
+        let endColumn = min(rowCells.count - 1, lastOccupiedColumn + max(1, Int(lastCell.width)) - 1)
+        selectionAnchor = GridPosition(row: position.row, col: 0)
+        selectionEnd = GridPosition(row: position.row, col: endColumn)
+        hasTextSelection = true
+        triggerRedraw()
+    }
+
+    private func characterSpan(at column: Int, in row: [TerminalCell]) -> (start: Int, end: Int, character: Character)? {
+        guard row.indices.contains(column) else { return nil }
+        var start = column
+        while start > 0 && row[start].width == 0 {
+            start -= 1
+        }
+        let cell = row[start]
+        guard cell.width != 0 else { return nil }
+        let end = min(row.count - 1, start + max(1, Int(cell.width)) - 1)
+        return (start, end, cell.character)
+    }
+
+    private func selectionCategory(for character: Character) -> SelectionCategory {
+        let scalars = character.unicodeScalars
+        if !scalars.isEmpty && scalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) }) {
+            return .whitespace
+        }
+        if !scalars.isEmpty && scalars.allSatisfy({
+            CharacterSet.alphanumerics.contains($0) || Self.terminalWordPunctuation.contains($0)
+        }) {
+            return .word
+        }
+        return .punctuation
+    }
+
     private func normalizedSelection() -> (GridPosition, GridPosition)? {
-        guard let a = selectionAnchor, let b = selectionEnd, a != b else { return nil }
+        guard hasTextSelection, let a = selectionAnchor, let b = selectionEnd else { return nil }
         if a.row < b.row || (a.row == b.row && a.col <= b.col) {
             return (a, b)
         }
@@ -704,6 +807,7 @@ final class TerminalCanvasNSView: NSView {
         guard snap.rows > 0 && snap.cols > 0 else { return }
         selectionAnchor = GridPosition(row: 0, col: 0)
         selectionEnd = GridPosition(row: snap.rows - 1, col: snap.cols - 1)
+        hasTextSelection = true
         triggerRedraw()
     }
 
@@ -756,6 +860,14 @@ final class TerminalCanvasNSView: NSView {
             return
         }
 
+        // Control+Space is commonly bound to input-source switching. Let AppKit
+        // interpret it instead of turning it into a NUL byte for the shell.
+        if flags.contains(.control), event.keyCode == 49 {
+            handledByIME = false
+            interpretKeyEvents([event])
+            return
+        }
+
         if flags.contains(.control), let chars = event.charactersIgnoringModifiers?.lowercased(), let scalar = chars.unicodeScalars.first {
             let value = scalar.value
             if value >= 0x61 && value <= 0x7A {
@@ -767,6 +879,14 @@ final class TerminalCanvasNSView: NSView {
             if chars == "\\" { session.sendInput("\u{1C}"); return }
             if chars == "]" { session.sendInput("\u{1D}"); return }
             if chars == " " { session.sendInput("\u{00}"); return }
+        }
+
+        // While an IME owns marked text, candidate navigation and confirmation keys
+        // must go through AppKit before terminal key encoding (Enter, Backspace, arrows).
+        if hasMarkedText() {
+            handledByIME = false
+            interpretKeyEvents([event])
+            return
         }
 
         if flags.contains(.shift), (event.keyCode == 116 || event.keyCode == 121) { // Shift+PageUp / PageDown
@@ -809,6 +929,7 @@ final class TerminalCanvasNSView: NSView {
                 return true
             }
         }
+
         return super.performKeyEquivalent(with: event)
     }
 
@@ -849,6 +970,7 @@ final class TerminalCanvasNSView: NSView {
         if !plain.isEmpty {
             session.sendInput(plain)
         }
+        selectedRangeStorage = NSRange(location: plain.utf16.count, length: 0)
         triggerRedraw()
     }
 
@@ -859,7 +981,10 @@ final class TerminalCanvasNSView: NSView {
         } else if let attr = string as? NSAttributedString {
             markedTextStorage = NSMutableAttributedString(attributedString: attr)
         }
-        selectedRangeStorage = selectedRange
+        let markedLength = markedTextStorage.length
+        let selectionStart = min(max(0, selectedRange.location), markedLength)
+        let selectionLength = min(max(0, selectedRange.length), markedLength - selectionStart)
+        selectedRangeStorage = NSRange(location: selectionStart, length: selectionLength)
         markedRangeStorage = markedTextStorage.length > 0
             ? NSRange(location: 0, length: markedTextStorage.length)
             : NSRange(location: NSNotFound, length: 0)
@@ -880,9 +1005,19 @@ final class TerminalCanvasNSView: NSView {
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        let text = markedTextStorage.string as NSString
+        let requestedLocation = range.location == NSNotFound ? selectedRangeStorage.location : range.location
+        let safeLocation = min(max(0, requestedLocation), text.length)
+        actualRange?.pointee = NSRange(location: safeLocation, length: 0)
+        let prefix = text.substring(to: safeLocation)
+        let offsetColumns = prefix.reduce(into: 0) { columns, character in
+            columns += TerminalEmulator.displayWidth(of: character)
+        }
+        let cursorColumn = min(max(0, snap.cols - 1), snap.cursor.col + offsetColumns)
+        let cursorRow = min(max(0, snap.rows - 1), snap.cursor.row)
         let localRect = NSRect(
-            x: paddingX + CGFloat(snap.cursor.col) * cellWidth,
-            y: paddingY + CGFloat(snap.cursor.row + 1) * cellHeight,
+            x: paddingX + CGFloat(cursorColumn) * cellWidth,
+            y: paddingY + CGFloat(cursorRow) * cellHeight,
             width: cellWidth,
             height: cellHeight
         )

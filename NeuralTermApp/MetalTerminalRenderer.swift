@@ -100,7 +100,7 @@ final class MetalTerminalRenderer {
             if (in.mode == 0) {
                 return in.color;
             }
-            constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+            constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
             float4 sample = atlasTex.sample(s, in.uv);
             if (in.mode == 2) {
                 return sample * in.color.a;
@@ -409,7 +409,11 @@ final class MetalTerminalRenderer {
         let requiredBytes = count * MemoryLayout<TerminalQuadInstance>.stride
         if instanceBuffer == nil || instanceBufferCapacity < requiredBytes {
             let newCap = max(requiredBytes, 4096 * MemoryLayout<TerminalQuadInstance>.stride)
-            instanceBuffer = device.makeBuffer(length: newCap, options: .storageModeShared)
+            // Instance data is streamed from the CPU to the GPU and never read back by the CPU.
+            instanceBuffer = device.makeBuffer(
+                length: newCap,
+                options: [.storageModeShared, .cpuCacheModeWriteCombined]
+            )
             instanceBufferCapacity = newCap
         }
     }

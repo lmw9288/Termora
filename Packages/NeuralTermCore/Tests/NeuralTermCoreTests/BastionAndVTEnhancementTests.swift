@@ -14,12 +14,12 @@ struct BastionAndVTEnhancementTests {
         #expect(code?.remainingSeconds == 1)
     }
 
-    @Test("BastionPromptDetector identifies MFA, Password, Opt> menu, and disconnects")
+    @Test("BastionPromptDetector identifies MFA, Password, and disconnects")
     func promptDetection() {
         #expect(BastionPromptDetector.detect(in: "Please input [MFA auth]: ") == .mfa)
         #expect(BastionPromptDetector.detect(in: "admin@jump.example.com's password:") == .password)
         #expect(BastionPromptDetector.detect(in: "Enter passphrase for key '/Users/testuser/.ssh/id_ed25519':") == .password)
-        #expect(BastionPromptDetector.detect(in: "Page: 1/3\nOpt> ") == .jumpServerMenu)
+        #expect(BastionPromptDetector.detect(in: "Page: 1/3\nOpt> ") == nil)
         #expect(BastionPromptDetector.detect(in: "Connection to jump.example.com closed.") == .disconnected)
     }
 

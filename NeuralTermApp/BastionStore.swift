@@ -123,7 +123,6 @@ struct BastionProfilesSheet: View {
             p.name.localizedCaseInsensitiveContains(q)
                 || p.host.localizedCaseInsensitiveContains(q)
                 || p.username.localizedCaseInsensitiveContains(q)
-                || p.jumpServerTarget.localizedCaseInsensitiveContains(q)
         }
     }
 
@@ -213,14 +212,6 @@ struct BastionProfilesSheet: View {
                                                 .background(Color.blue.opacity(0.2), in: Capsule())
                                                 .foregroundStyle(.blue)
                                         }
-                                        if !profile.jumpServerTarget.isEmpty {
-                                            Text("目标: \(profile.jumpServerTarget)")
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Color.green.opacity(0.18), in: Capsule())
-                                                .foregroundStyle(.green)
-                                        }
                                         if !profile.localForward.isEmpty {
                                             Text("隧道 -L")
                                                 .font(.system(size: 9.5, weight: .semibold))
@@ -278,7 +269,7 @@ struct BastionProfilesSheet: View {
             }
 
             HStack {
-                Text("密码与 MFA 密钥均加密保存在 macOS Keychain 中。")
+                Text("登录密码与 MFA 密钥保存在 macOS Keychain 中。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -306,7 +297,6 @@ private struct BastionProfileEditorSheet: View {
     @State private var port: String
     @State private var username: String
     @State private var identityFilePath: String
-    @State private var jumpServerTarget: String
     @State private var proxyJump: String
     @State private var localForward: String
     @State private var password: String
@@ -327,7 +317,6 @@ private struct BastionProfileEditorSheet: View {
         _port = State(initialValue: String(initialProfile.port))
         _username = State(initialValue: initialProfile.username)
         _identityFilePath = State(initialValue: initialProfile.identityFilePath)
-        _jumpServerTarget = State(initialValue: initialProfile.jumpServerTarget)
         _proxyJump = State(initialValue: initialProfile.proxyJump)
         _localForward = State(initialValue: initialProfile.localForward)
         _password = State(initialValue: initialPassword)
@@ -362,7 +351,6 @@ private struct BastionProfileEditorSheet: View {
 
                 SecureField("登录密码 (可选，存入 Keychain)", text: $password)
                 SecureField("MFA / TOTP Secret 或 otpauth:// (可选)", text: $totpSecret)
-                TextField("Opt> 快捷目标资产 (可选，如 192.0.2.20)", text: $jumpServerTarget)
                 TextField("ProxyJump 多跳主机 -J (可选，如 ops@bastion-a)", text: $proxyJump)
                 TextField("本地端口转发 -L (可选，如 15432:192.0.2.5:5432)", text: $localForward)
             }
@@ -399,7 +387,6 @@ private struct BastionProfileEditorSheet: View {
                         port: parsedPort > 0 ? parsedPort : 22,
                         username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                         identityFilePath: identityFilePath.trimmingCharacters(in: .whitespacesAndNewlines),
-                        jumpServerTarget: jumpServerTarget.trimmingCharacters(in: .whitespacesAndNewlines),
                         proxyJump: proxyJump.trimmingCharacters(in: .whitespacesAndNewlines),
                         localForward: localForward.trimmingCharacters(in: .whitespacesAndNewlines)
                     )

@@ -9,7 +9,7 @@ public enum SplitAxis: String, Codable, Sendable {
 }
 
 private indirect enum PersistedSplitNode: Codable {
-    case leaf(cwd: String, isClassicRaw: Bool)
+    case leaf(cwd: String, isClassicRaw: Bool, bastionProfileID: UUID?)
     case split(axis: SplitAxis, first: PersistedSplitNode, second: PersistedSplitNode)
 }
 
@@ -234,6 +234,16 @@ final class WorkspaceStore {
         activeTab.focusedSession
     }
 
+    func focusSession(_ sessionID: UUID) {
+        guard let tab = tabs.first(where: { $0.root.session(withID: sessionID) != nil }) else { return }
+        tab.focusedPaneID = sessionID
+        if selectedTabID != tab.id {
+            selectedTabID = tab.id
+        } else {
+            saveLayout()
+        }
+    }
+
     func newTab() {
         let cwd = activeSession.blockStore.currentDirectory
         let session = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
@@ -450,7 +460,11 @@ final class WorkspaceStore {
     private static func persistSplitNode(_ node: SplitNode) -> PersistedSplitNode {
         switch node {
         case .leaf(let session):
-            return .leaf(cwd: session.blockStore.currentDirectory, isClassicRaw: session.isClassicRawMode)
+            return .leaf(
+                cwd: session.blockStore.currentDirectory,
+                isClassicRaw: session.isClassicRawMode,
+                bastionProfileID: session.activeBastionProfile?.id
+            )
         case .split(_, let axis, let first, let second):
             return .split(axis: axis, first: persistSplitNode(first), second: persistSplitNode(second))
         }
@@ -506,9 +520,17 @@ final class WorkspaceStore {
         bastionStore: BastionStore
     ) -> SplitNode {
         switch persisted {
-        case .leaf(let cwd, let isClassicRaw):
+        case .leaf(let cwd, let isClassicRaw, let bastionProfileID):
             let validCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
-            let session = TerminalSessionController(settings: settings, bastionStore: bastionStore, initialDirectory: validCWD)
+            let bastionProfile = bastionProfileID.flatMap { id in
+                bastionStore.profiles.first { $0.id == id }
+            }
+            let session = TerminalSessionController(
+                settings: settings,
+                bastionStore: bastionStore,
+                initialDirectory: validCWD,
+                bastionProfile: bastionProfile
+            )
             session.isClassicRawMode = isClassicRaw
             return .leaf(session)
         case .split(let axis, let first, let second):

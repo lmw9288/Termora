@@ -2,6 +2,32 @@ import AppKit
 import NeuralTermCore
 import SwiftUI
 
+private struct WindowTitleBarDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        WindowTitleBarDragNSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private final class WindowTitleBarDragNSView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount >= 2 else {
+            // Let AppKit finish the first click so it can recognize the second click.
+            super.mouseDown(with: event)
+            return
+        }
+
+        guard let window, window.isZoomable else { return }
+        DispatchQueue.main.async { [weak window] in
+            guard let window, window.isZoomable else { return }
+            window.performZoom(nil)
+        }
+    }
+}
+
 private final class NeuralTermAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
@@ -181,8 +207,6 @@ private struct WorkspaceRootView: View {
     @Binding var showBastionSheet: Bool
     @Binding var showCommandPalette: Bool
     @State private var showWorkspacePresetsSheet = false
-    @State private var renamingTab: TerminalTab?
-    @State private var renameDraft = ""
 
     var body: some View {
         let theme = workspace.aiSettings.activeTheme
@@ -218,40 +242,52 @@ private struct WorkspaceRootView: View {
                     .background(Color.orange.opacity(0.14))
                 }
 
-                let paneCount = workspace.activeTab.root.allSessions.count
-                if workspace.activeTab.isPaneZoomed {
-                    TerminalPaneContainerView(
-                        session: workspace.activeTab.focusedSession,
-                        isFocusedPane: true,
-                        paneCount: paneCount,
-                        isPaneZoomed: true,
-                        onToggleZoom: { workspace.toggleActivePaneZoom() },
-                        onClosePane: { workspace.closePane(workspace.activeTab.focusedPaneID) },
-                        onFocused: {},
-                        onSaveSnippet: { block in
-                            workspace.snippetStore.saveFromCommand(block.command) != nil
-                        }
+                HStack(spacing: 0) {
+                    WorkspaceSessionSidebar(
+                        workspace: workspace,
+                        showBastionSheet: $showBastionSheet,
+                        showWorkspacePresetsSheet: $showWorkspacePresetsSheet
                     )
-                    .id(workspace.activeTab.focusedSession.id)
-                } else {
-                    SplitNodeContainerView(
-                        node: workspace.activeTab.root,
-                        focusedPaneID: workspace.activeTab.focusedPaneID,
-                        paneCount: paneCount,
-                        isPaneZoomed: workspace.activeTab.isPaneZoomed,
-                        onFocusPane: { id in
-                            workspace.activeTab.focusedPaneID = id
-                        },
-                        onToggleZoom: {
-                            workspace.toggleActivePaneZoom()
-                        },
-                        onClosePane: { id in
-                            workspace.closePane(id)
-                        },
-                        onSaveSnippet: { block in
-                            workspace.snippetStore.saveFromCommand(block.command) != nil
+                    .frame(width: 240)
+                    Divider().opacity(0.3)
+
+                    Group {
+                        if workspace.activeTab.isPaneZoomed {
+                            TerminalPaneContainerView(
+                                session: workspace.activeTab.focusedSession,
+                                isFocusedPane: true,
+                                paneCount: workspace.activeTab.root.allSessions.count,
+                                isPaneZoomed: true,
+                                onToggleZoom: { workspace.toggleActivePaneZoom() },
+                                onClosePane: { workspace.closePane(workspace.activeTab.focusedPaneID) },
+                                onFocused: {},
+                                onSaveSnippet: { block in
+                                    workspace.snippetStore.saveFromCommand(block.command) != nil
+                                }
+                            )
+                            .id(workspace.activeTab.focusedSession.id)
+                        } else {
+                            SplitNodeContainerView(
+                                node: workspace.activeTab.root,
+                                focusedPaneID: workspace.activeTab.focusedPaneID,
+                                paneCount: workspace.activeTab.root.allSessions.count,
+                                isPaneZoomed: workspace.activeTab.isPaneZoomed,
+                                onFocusPane: { id in
+                                    workspace.activeTab.focusedPaneID = id
+                                },
+                                onToggleZoom: {
+                                    workspace.toggleActivePaneZoom()
+                                },
+                                onClosePane: { id in
+                                    workspace.closePane(id)
+                                },
+                                onSaveSnippet: { block in
+                                    workspace.snippetStore.saveFromCommand(block.command) != nil
+                                }
+                            )
                         }
-                    )
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -283,55 +319,12 @@ private struct WorkspaceRootView: View {
     }
 
     private var minimalTabBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Spacer().frame(width: 68)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(workspace.tabs) { tab in
-                        tabPill(tab)
-                    }
-                }
-            }
-
-            Menu {
-                Button {
-                    workspace.newTab()
-                } label: {
-                    Label("新建终端标签页", systemImage: "plus.square")
-                }
-
-                Button {
-                    showWorkspacePresetsSheet = true
-                } label: {
-                    Label("保存 / 管理工作区预设…", systemImage: "square.stack.3d.up")
-                }
-
-                if !workspace.launchPresets.isEmpty {
-                    Divider()
-                    Section("最近的工作区预设") {
-                        ForEach(workspace.launchPresets.prefix(5)) { preset in
-                            Button {
-                                workspace.launch(preset)
-                            } label: {
-                                Label(preset.name, systemImage: "rectangle.split.2x1")
-                            }
-                            .disabled(!workspace.canLaunch(preset))
-                            .help(workspace.canLaunch(preset) ? "新建标签并恢复布局" : "此预设引用的堡垒机配置已删除")
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(5)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("新建标签页或打开工作区预设")
-
-            Spacer()
+            WindowTitleBarDragArea()
+                .frame(minWidth: 88, maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
 
             HStack(spacing: 6) {
                 Button {
@@ -352,120 +345,41 @@ private struct WorkspaceRootView: View {
                 .buttonStyle(.plain)
                 .help("打开命令面板与常用片段 (⌘⇧P)")
 
-                if workspace.bastionStore.profiles.isEmpty {
-                    Button {
-                        showBastionSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "shield.lefthalf.filled")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.green)
-                            Text("堡垒机")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
+                Menu {
+                    if workspace.bastionStore.profiles.isEmpty {
+                        Button {
+                            showBastionSheet = true
+                        } label: {
+                            Label("添加堡垒机配置…", systemImage: "plus")
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.07), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("堡垒机 / JumpServer 连接管理 (⌘G)")
-                } else {
-                    Menu {
-                        Section("一键直连堡垒机") {
+                    } else {
+                        Section("新建堡垒机会话") {
                             ForEach(workspace.bastionStore.profiles) { profile in
                                 Button {
                                     workspace.connectBastion(profile)
                                 } label: {
                                     Label(
-                                        "\(profile.name.isEmpty ? profile.host : profile.name) (\(profile.username)@\(profile.host))",
-                                        systemImage: "shield.lefthalf.filled"
+                                        profile.name.isEmpty ? profile.host : profile.name,
+                                        systemImage: "plus"
                                     )
                                 }
                             }
                         }
-
-                        Divider()
-
-                        Button {
-                            showBastionSheet = true
-                        } label: {
-                            Label("管理 / 编辑 / 导入 ~/.ssh/config (⌘G)…", systemImage: "slider.horizontal.3")
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "shield.lefthalf.filled")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.green)
-                            Text("堡垒机")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.07), in: Capsule())
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("快速连接堡垒机或管理配置 (⌘G)")
-                }
 
-                Button {
-                    workspace.splitActivePane(axis: .horizontal)
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(4)
-                }
-                .buttonStyle(.plain)
-                .help("左右分屏 (⌘D)")
-
-                Button {
-                    workspace.splitActivePane(axis: .vertical)
-                } label: {
-                    Image(systemName: "rectangle.split.1x2")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(4)
-                }
-                .buttonStyle(.plain)
-                .help("上下分屏 (⌘⇧D)")
-
-                if workspace.activeTab.root.allSessions.count > 1 {
-                    Button {
-                        workspace.toggleActivePaneZoom()
-                    } label: {
-                        Image(systemName: workspace.activeTab.isPaneZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(workspace.activeTab.isPaneZoomed ? Color.blue : Color.secondary)
-                            .padding(4)
-                    }
-                    .buttonStyle(.plain)
-                    .help("最大化 / 还原当前分屏窗格 (⌘⇧M)")
+                    Divider()
 
                     Button {
-                        workspace.toggleBroadcastInput()
+                        showBastionSheet = true
                     } label: {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(workspace.activeTab.isBroadcastInput ? Color.orange : Color.secondary)
-                            .padding(4)
+                        Label("管理连接配置…", systemImage: "slider.horizontal.3")
                     }
-                    .buttonStyle(.plain)
-                    .help("同步广播输入到同页全部窗格 (⌘⇧B)")
-                }
-
-                Button {
-                    workspace.activeSession.toggleDisplayMode()
                 } label: {
                     HStack(spacing: 4) {
-                        if workspace.activeSession.isAutoPassthroughActive && !workspace.activeSession.isClassicRawMode {
-                            Circle()
-                                .fill(Color.purple)
-                                .frame(width: 6, height: 6)
-                        }
-                        Text(workspace.activeSession.shouldShowRawTerminal ? "直通模式" : "Block 模式")
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.green)
+                        Text("堡垒机")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -473,78 +387,43 @@ private struct WorkspaceRootView: View {
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.07), in: Capsule())
                 }
-                .buttonStyle(.plain)
-                .help("切换 Block 模式 / 纯直通模式 (⌘\\)")
-
-                Menu {
-                    Section("深色主题") {
-                        ForEach(TerminalTheme.darkThemes) { theme in
-                            Button {
-                                workspace.aiSettings.selectedThemeID = theme.id
-                            } label: {
-                                if workspace.aiSettings.selectedThemeID == theme.id {
-                                    Label(theme.name, systemImage: "checkmark")
-                                } else {
-                                    Text(theme.name)
-                                }
-                            }
-                        }
-                    }
-
-                    Section("浅色主题") {
-                        ForEach(TerminalTheme.lightThemes) { theme in
-                            Button {
-                                workspace.aiSettings.selectedThemeID = theme.id
-                            } label: {
-                                if workspace.aiSettings.selectedThemeID == theme.id {
-                                    Label(theme.name, systemImage: "checkmark")
-                                } else {
-                                    Text(theme.name)
-                                }
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        showSettingsSheet = true
-                    } label: {
-                        Label("预览主题与透明度…", systemImage: "paintpalette")
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(Color(
-                                red: workspace.aiSettings.activeTheme.accent.r,
-                                green: workspace.aiSettings.activeTheme.accent.g,
-                                blue: workspace.aiSettings.activeTheme.accent.b
-                            ))
-                            .frame(width: 7, height: 7)
-                        Text(workspace.aiSettings.activeTheme.name)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.07), in: Capsule())
-                }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("切换终端配色主题")
+                .help("新建堡垒机会话或管理连接配置")
 
                 Menu {
-                    Section("快速切换模型") {
-                        ForEach(workspace.aiSettings.selectableModelIDs, id: \.self) { id in
+                    Section("分屏与布局") {
+                        Button {
+                            workspace.splitActivePane(axis: .horizontal)
+                        } label: {
+                            Label("左右分屏", systemImage: "rectangle.split.2x1")
+                        }
+
+                        Button {
+                            workspace.splitActivePane(axis: .vertical)
+                        } label: {
+                            Label("上下分屏", systemImage: "rectangle.split.1x2")
+                        }
+
+                        if workspace.activeTab.root.allSessions.count > 1 {
                             Button {
-                                workspace.aiSettings.modelName = id
+                                workspace.toggleActivePaneZoom()
                             } label: {
-                                if workspace.aiSettings.modelName == id {
-                                    Label(id, systemImage: "checkmark")
-                                } else {
-                                    Text(id)
-                                }
+                                Label(
+                                    workspace.activeTab.isPaneZoomed ? "还原当前窗格" : "最大化当前窗格",
+                                    systemImage: workspace.activeTab.isPaneZoomed
+                                        ? "arrow.down.right.and.arrow.up.left"
+                                        : "arrow.up.left.and.arrow.down.right"
+                                )
+                            }
+
+                            Button {
+                                workspace.toggleBroadcastInput()
+                            } label: {
+                                Label(
+                                    workspace.activeTab.isBroadcastInput ? "关闭同步广播" : "同步广播输入",
+                                    systemImage: "dot.radiowaves.left.and.right"
+                                )
                             }
                         }
                     }
@@ -552,10 +431,81 @@ private struct WorkspaceRootView: View {
                     Divider()
 
                     Button {
-                        Task { await workspace.aiSettings.refreshModels() }
+                        workspace.activeSession.toggleDisplayMode()
                     } label: {
-                        Label("刷新可用模型列表", systemImage: "arrow.clockwise")
+                        Label(
+                            workspace.activeSession.shouldShowRawTerminal ? "切换到 Block 模式" : "切换到直通模式",
+                            systemImage: "terminal"
+                        )
                     }
+
+                    Menu {
+                        Section("深色主题") {
+                            ForEach(TerminalTheme.darkThemes) { theme in
+                                Button {
+                                    workspace.aiSettings.selectedThemeID = theme.id
+                                } label: {
+                                    if workspace.aiSettings.selectedThemeID == theme.id {
+                                        Label(theme.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(theme.name)
+                                    }
+                                }
+                            }
+                        }
+
+                        Section("浅色主题") {
+                            ForEach(TerminalTheme.lightThemes) { theme in
+                                Button {
+                                    workspace.aiSettings.selectedThemeID = theme.id
+                                } label: {
+                                    if workspace.aiSettings.selectedThemeID == theme.id {
+                                        Label(theme.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(theme.name)
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider()
+
+                        Button {
+                            showSettingsSheet = true
+                        } label: {
+                            Label("预览主题与透明度…", systemImage: "paintpalette")
+                        }
+                    } label: {
+                        Label("主题 · \(workspace.aiSettings.activeTheme.name)", systemImage: "paintpalette")
+                    }
+
+                    Menu {
+                        Section("快速切换模型") {
+                            ForEach(workspace.aiSettings.selectableModelIDs, id: \.self) { id in
+                                Button {
+                                    workspace.aiSettings.modelName = id
+                                } label: {
+                                    if workspace.aiSettings.modelName == id {
+                                        Label(id, systemImage: "checkmark")
+                                    } else {
+                                        Text(id)
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider()
+
+                        Button {
+                            Task { await workspace.aiSettings.refreshModels() }
+                        } label: {
+                            Label("刷新可用模型列表", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        Label("AI 模型 · \(workspace.aiSettings.modelName)", systemImage: "sparkles")
+                    }
+
+                    Divider()
 
                     Button {
                         showSettingsSheet = true
@@ -564,13 +514,12 @@ private struct WorkspaceRootView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.blue)
-                        Text(workspace.aiSettings.modelName)
-                            .font(.system(size: 11))
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 12))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Text("更多")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -578,116 +527,191 @@ private struct WorkspaceRootView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("快速切换 AI 模型或打开设置 (⌘,)")
+                .help("分屏、显示模式、主题、模型与设置")
             }
             .padding(.trailing, 10)
         }
         .frame(height: 36)
     }
+}
 
-    private func tabPill(_ tab: TerminalTab) -> some View {
-        let isSelected = (tab.id == workspace.selectedTabID)
-        let isBastion = (tab.focusedSession.activeBastionProfile != nil)
-        let unreadSession = isSelected ? nil : tab.root.allSessions.first(where: { $0.hasUnreadCompletion })
-        return HStack(spacing: 6) {
-            if isBastion {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.green)
-            } else {
-                Circle()
-                    .fill(tab.focusedSession.isRunning ? Color.green : Color.orange)
-                    .frame(width: 6, height: 6)
+private struct WorkspaceSessionSidebar: View {
+    @Bindable var workspace: WorkspaceStore
+    @Binding var showBastionSheet: Bool
+    @Binding var showWorkspacePresetsSheet: Bool
+    @State private var renamingTab: TerminalTab?
+    @State private var renameDraft = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "rectangle.stack")
+                    .font(.system(size: 13, weight: .medium))
+                Text("会话")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("\(workspace.tabs.count)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: 4)
+                Menu {
+                    Button {
+                        workspace.newTab()
+                    } label: {
+                        Label("新建终端会话", systemImage: "terminal")
+                    }
+
+                    Divider()
+
+                    Button {
+                        showWorkspacePresetsSheet = true
+                    } label: {
+                        Label("工作区预设…", systemImage: "square.stack.3d.up")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(5)
+                        .background(Color.primary.opacity(0.055), in: Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("新建终端会话或管理工作区预设")
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 13)
+            .padding(.top, 13)
+            .padding(.bottom, 10)
+
+            Divider().opacity(0.5)
+
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(workspace.tabs) { tab in
+                        sessionRow(tab)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 9)
             }
 
-            Text(tab.displayTitle)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? .primary : .secondary)
-                .lineLimit(1)
-
-            if let unread = unreadSession {
-                Circle()
-                    .fill(unread.unreadCompletionFailed ? Color.red : Color.blue)
-                    .frame(width: 7, height: 7)
-                    .help(unread.unreadCompletionFailed ? "后台任务执行失败" : "后台任务已完成")
+            Divider().opacity(0.5)
+            HStack(spacing: 6) {
+                Text("点击会话切换")
+                Spacer()
+                Text("⌘T 新建")
             }
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+        }
+        .background(Color.primary.opacity(0.025))
+    }
+
+    private func sessionRow(_ tab: TerminalTab) -> some View {
+        let isSelected = tab.id == workspace.selectedTabID
+        let unreadSession = isSelected ? nil : tab.root.allSessions.first(where: \.hasUnreadCompletion)
+
+        return HStack(spacing: 4) {
+            Button {
+                workspace.selectedTabID = tab.id
+            } label: {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(tab.focusedSession.isRunning ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(tab.displayTitle)
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if tab.root.allSessions.count > 1 {
+                        Text("\(tab.root.allSessions.count)")
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if let unreadSession {
+                        Circle()
+                            .fill(unreadSession.unreadCompletionFailed ? Color.red : Color.blue)
+                            .frame(width: 7, height: 7)
+                            .help(unreadSession.unreadCompletionFailed ? "后台任务执行失败" : "后台任务已完成")
+                    }
+                }
+                .padding(.leading, 9)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             if workspace.tabs.count > 1 {
                 Button {
                     workspace.closeTab(tab.id)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help("关闭会话")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.trailing, 4)
         .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(isSelected ? Color.white.opacity(0.11) : Color.clear)
+            RoundedRectangle(cornerRadius: 7)
+                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
         )
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            renameDraft = tab.customTitle ?? tab.displayTitle
-            renamingTab = tab
-        }
-        .onTapGesture {
-            workspace.selectedTabID = tab.id
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.accentColor.opacity(0.16), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
         }
         .contextMenu {
-            Button("重命名标签页") {
+            Button("重命名会话") {
                 renameDraft = tab.customTitle ?? tab.displayTitle
                 renamingTab = tab
             }
-            if tab.customTitle != nil {
-                Button("恢复自动标题") {
-                    tab.customTitle = nil
-                    workspace.saveLayout()
-                }
-            }
-            Button("复制标签页") {
+            Button("复制会话") {
                 workspace.duplicateTab(tab.id)
             }
             if workspace.tabs.count > 1 {
                 Divider()
-                Button("关闭其他标签页") {
+                Button("关闭其他会话") {
                     workspace.closeOtherTabs(except: tab.id)
                 }
-                Button("关闭标签页", role: .destructive) {
+                Button("关闭会话", role: .destructive) {
                     workspace.closeTab(tab.id)
                 }
             }
         }
         .popover(item: $renamingTab) { target in
             VStack(alignment: .leading, spacing: 10) {
-                Text("重命名标签页")
+                Text("重命名会话")
                     .font(.caption.weight(.semibold))
                 TextField("输入自定义名称（留空恢复自动）", text: $renameDraft)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 210)
-                    .onSubmit {
-                        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        target.customTitle = trimmed.isEmpty ? nil : trimmed
-                        workspace.saveLayout()
-                        renamingTab = nil
-                    }
+                    .onSubmit { saveTitle(target) }
                 HStack {
                     Spacer()
-                    Button("确定") {
-                        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        target.customTitle = trimmed.isEmpty ? nil : trimmed
-                        workspace.saveLayout()
-                        renamingTab = nil
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    Button("确定") { saveTitle(target) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                 }
             }
             .padding(12)
         }
+    }
+
+    private func saveTitle(_ tab: TerminalTab) {
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        tab.customTitle = trimmed.isEmpty ? nil : trimmed
+        workspace.saveLayout()
+        renamingTab = nil
     }
 }
 
@@ -931,37 +955,19 @@ private struct TerminalPaneContainerView: View {
                     BastionSmartBanner(session: session, kind: promptBannerKind)
                 }
 
-                ZStack(alignment: .bottom) {
-                    TerminalCanvasRepresentable(
-                        session: session,
-                        isFocusedPane: isFocusedPane,
-                        onFocused: onFocused
-                    )
+                if session.isRawCommandOverlayOpen {
+                    HSplitView {
+                        rawTerminalCanvas
+                            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
 
-                    if session.shouldShowRawTerminal && session.scrollOffset > 0 && !session.isRawCommandOverlayOpen {
-                        HStack {
-                            Spacer()
-                            Button {
-                                session.scrollToBottom()
-                            } label: {
-                                Label("已向上回滚 \(session.scrollOffset) 行 · 回到底部", systemImage: "arrow.down.to.line")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(.ultraThickMaterial, in: Capsule())
-                                    .overlay(Capsule().stroke(Color.blue.opacity(0.45), lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(14)
+                        RawScreenAIPanel(session: session)
+                            .frame(minWidth: 280, idealWidth: 370, maxWidth: 520, maxHeight: .infinity)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
-
-                    if session.shouldShowRawTerminal && session.isRawCommandOverlayOpen {
-                        RawScreenAIOverlay(session: session)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 10)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                } else {
+                    rawTerminalCanvas
                 }
 
                 Divider().opacity(0.15)
@@ -969,6 +975,7 @@ private struct TerminalPaneContainerView: View {
             }
             .opacity(session.shouldShowRawTerminal ? 1 : 0)
             .allowsHitTesting(session.shouldShowRawTerminal)
+            .animation(.easeInOut(duration: 0.18), value: session.isRawCommandOverlayOpen)
 
             if !session.shouldShowRawTerminal {
                 VStack(spacing: 0) {
@@ -996,6 +1003,32 @@ private struct TerminalPaneContainerView: View {
             }
         }
         }
+    }
+
+    private var rawTerminalCanvas: some View {
+        ZStack(alignment: .bottomTrailing) {
+            TerminalCanvasRepresentable(
+                session: session,
+                isFocusedPane: isFocusedPane,
+                onFocused: onFocused
+            )
+
+            if session.shouldShowRawTerminal && session.scrollOffset > 0 {
+                Button {
+                    session.scrollToBottom()
+                } label: {
+                    Label("已向上回滚 \(session.scrollOffset) 行 · 回到底部", systemImage: "arrow.down.to.line")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThickMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Color.blue.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(14)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var paneMiniHeader: some View {
@@ -1084,7 +1117,7 @@ private struct TerminalPaneContainerView: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(session.isRawCommandOverlayOpen
-                         ? "AI 已开启：可在上方基于当前远程屏幕提问或执行诊断…"
+                         ? "AI 已开启：可在右侧基于当前远程屏幕提问或执行诊断…"
                          : "点击此处或按 ⌘K 基于当前远程/堡垒机屏幕问 AI…")
                         .font(.system(size: 11.5))
                         .foregroundStyle(session.isRawCommandOverlayOpen ? .blue : .secondary)
@@ -1167,25 +1200,6 @@ private struct BastionSmartBanner: View {
                 .background(Color.orange.opacity(0.16))
             }
 
-        case .jumpServerMenu:
-            if let target = session.activeBastionProfile?.jumpServerTarget, !target.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.right.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("检测到 JumpServer 资产菜单 (Opt>)")
-                        .font(.caption.weight(.medium))
-                    Spacer()
-                    Button("直达资产: \(target)") {
-                        session.sendJumpServerTarget()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.green.opacity(0.16))
-            }
-
         case .disconnected:
             if session.activeBastionProfile != nil {
                 HStack(spacing: 10) {
@@ -1208,7 +1222,7 @@ private struct BastionSmartBanner: View {
     }
 }
 
-private struct RawScreenAIOverlay: View {
+private struct RawScreenAIPanel: View {
     @Bindable var session: TerminalSessionController
     @FocusState private var isPromptFocused: Bool
     @State private var copiedConversationRecently = false
@@ -1411,7 +1425,7 @@ private struct RawScreenAIOverlay: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 280)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onChange(of: session.rawConversation.last?.text.count ?? 0) { _, _ in
                         if let lastID = session.rawConversation.last?.id {
                             proxy.scrollTo(lastID, anchor: .bottom)
@@ -1424,21 +1438,54 @@ private struct RawScreenAIOverlay: View {
                     }
                 }
             } else if session.rawAIPromptText.isEmpty && !session.isGeneratingRawAI && session.rawAIError == nil {
-                HStack(spacing: 6) {
-                    ForEach(["分析当前屏幕报错", "查找端口占用与进程", "检查磁盘与内存负载"], id: \.self) { quickPrompt in
-                        Button(quickPrompt) {
-                            session.rawAIPromptText = quickPrompt
-                            session.generateRawScreenCommand()
-                        }
-                        .font(.system(size: 10.5))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                VStack(spacing: 11) {
+                    Spacer(minLength: 12)
+
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(themeAccent)
+                    Text("基于当前终端内容提问")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(themeForeground)
-                        .background(themeBackground, in: Capsule())
-                        .overlay(Capsule().stroke(themeForeground.opacity(0.2), lineWidth: 0.8))
-                        .buttonStyle(.plain)
+                    Text("AI 会参考当前远程屏幕输出，帮你分析问题或整理命令。")
+                        .font(.system(size: 11.5))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(themeMutedForeground)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(spacing: 7) {
+                        ForEach(["分析当前屏幕报错", "查找端口占用与进程", "检查磁盘与内存负载"], id: \.self) { quickPrompt in
+                            Button {
+                                session.rawAIPromptText = quickPrompt
+                                session.generateRawScreenCommand()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "arrow.up.left")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(themeAccent)
+                                    Text(quickPrompt)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(themeForeground)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(themeBackground, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(themeForeground.opacity(0.16), lineWidth: 0.8)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
+                    .frame(maxWidth: 300)
+
+                    Spacer(minLength: 12)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if let error = session.rawAIError {
@@ -1486,13 +1533,14 @@ private struct RawScreenAIOverlay: View {
                 }
             }
         }
-        .padding(14)
-        .background(themeSurface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(themeAccent.opacity(0.5), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(themeSurface)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(themeAccent.opacity(0.38))
+                .frame(width: 1)
+        }
         .onAppear {
             isPromptFocused = true
         }
@@ -1690,6 +1738,15 @@ private struct AISettingsSheet: View {
                             .font(.caption.monospacedDigit())
                             .frame(width: 38, alignment: .trailing)
                     }
+
+                    Picker("终端字体", selection: $settings.fontName) {
+                        ForEach(TerminalFontSupport.options) { font in
+                            Text(font.familyName).tag(font.postScriptName)
+                        }
+                    }
+                    Text("agnoster、Powerlevel10k 等主题建议使用 Nerd Font；缺少 Powerline 字形时会自动显示简化符号。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
 
                     Stepper(value: $settings.fontSize, in: 10...24, step: 0.5) {
                         HStack {
