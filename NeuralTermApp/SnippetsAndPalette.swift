@@ -232,7 +232,6 @@ struct CommandPaletteSheet: View {
                     session.title,
                     session.activeBastionProfile?.username,
                     session.activeBastionProfile?.host,
-                    session.activeBastionProfile?.jumpServerTarget,
                     tab.customTitle
                 ].compactMap { $0 }.joined(separator: " ")
                 list.append(.session(

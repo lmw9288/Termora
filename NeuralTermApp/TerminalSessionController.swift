@@ -63,6 +63,7 @@ public final class AISettingsModel {
         static let defaultRawMode = "neuralterm.terminal.defaultRawMode"
         static let autoRunReadOnly = "neuralterm.ai.autoRunReadOnly"
         static let fontSize = "neuralterm.terminal.fontSize"
+        static let fontName = "neuralterm.terminal.fontName"
         static let themeID = "neuralterm.terminal.themeID"
         static let windowOpacity = "neuralterm.terminal.windowOpacity"
         static let keychainAccount = "neuralterm.ai.apiKey"
@@ -123,6 +124,9 @@ public final class AISettingsModel {
 
     public var fontSize: Double {
         didSet { UserDefaults.standard.set(fontSize, forKey: Keys.fontSize) }
+    }
+    public var fontName: String {
+        didSet { UserDefaults.standard.set(fontName, forKey: Keys.fontName) }
     }
     public var selectedThemeID: String {
         didSet { UserDefaults.standard.set(selectedThemeID, forKey: Keys.themeID) }
@@ -200,6 +204,10 @@ public final class AISettingsModel {
         self.autoRunSafeReadOnlyInAgent = UserDefaults.standard.bool(forKey: Keys.autoRunReadOnly)
         let savedFontSize = UserDefaults.standard.double(forKey: Keys.fontSize)
         self.fontSize = savedFontSize > 8 ? savedFontSize : 13.5
+        let availableFontNames = Set(TerminalFontSupport.options.map(\.postScriptName))
+        let savedFontName = defaults.string(forKey: Keys.fontName)
+        self.fontName = savedFontName.flatMap { availableFontNames.contains($0) ? $0 : nil }
+            ?? TerminalFontSupport.defaultFontName
         self.selectedThemeID = UserDefaults.standard.string(forKey: Keys.themeID) ?? TerminalTheme.githubDark.id
         let savedOpacity = UserDefaults.standard.object(forKey: Keys.windowOpacity) as? Double
         self.windowOpacity = savedOpacity ?? 0.86
@@ -710,7 +718,10 @@ final class TerminalSessionController: Identifiable {
                                 self.sendInput("\(profile.sshCommandLine)\r")
                             }
                         }
-                        self.updatePassthroughAndBastionState(termios: termiosState, screenTail: screenTail)
+                        self.updatePassthroughAndBastionState(
+                            termios: termiosState,
+                            screenTail: screenTail
+                        )
                         if self.scrollOffset > 0 {
                             self.scrollOffset = min(nextScrollback, self.scrollOffset + addedScrollback)
                         }
@@ -869,12 +880,6 @@ final class TerminalSessionController: Identifiable {
     func sendSavedBastionPassword() {
         guard let pwd = savedBastionPassword() else { return }
         sendInput("\(pwd)\r")
-        detectedBastionPrompt = nil
-    }
-
-    func sendJumpServerTarget() {
-        guard let target = activeBastionProfile?.jumpServerTarget, !target.isEmpty else { return }
-        sendInput("\(target)\r")
         detectedBastionPrompt = nil
     }
 

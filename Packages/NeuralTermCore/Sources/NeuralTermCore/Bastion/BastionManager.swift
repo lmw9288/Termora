@@ -7,8 +7,6 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
     public var port: Int
     public var username: String
     public var identityFilePath: String
-    /// Optional target host/keyword sent automatically once JumpServer `Opt>` menu appears.
-    public var jumpServerTarget: String
     public var keepAliveSeconds: Int
     /// Optional SSH ProxyJump (-J) host spec.
     public var proxyJump: String
@@ -22,7 +20,6 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         port: Int = 22,
         username: String,
         identityFilePath: String = "",
-        jumpServerTarget: String = "",
         keepAliveSeconds: Int = 30,
         proxyJump: String = "",
         localForward: String = ""
@@ -33,7 +30,6 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         self.port = port
         self.username = username
         self.identityFilePath = identityFilePath
-        self.jumpServerTarget = jumpServerTarget
         self.keepAliveSeconds = keepAliveSeconds
         self.proxyJump = proxyJump
         self.localForward = localForward
@@ -47,7 +43,6 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
         self.port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
         self.username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         self.identityFilePath = try c.decodeIfPresent(String.self, forKey: .identityFilePath) ?? ""
-        self.jumpServerTarget = try c.decodeIfPresent(String.self, forKey: .jumpServerTarget) ?? ""
         self.keepAliveSeconds = try c.decodeIfPresent(Int.self, forKey: .keepAliveSeconds) ?? 30
         self.proxyJump = try c.decodeIfPresent(String.self, forKey: .proxyJump) ?? ""
         self.localForward = try c.decodeIfPresent(String.self, forKey: .localForward) ?? ""
@@ -108,11 +103,10 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
 public enum BastionPromptKind: Equatable, Sendable {
     case mfa
     case password
-    case jumpServerMenu
     case disconnected
 }
 
-/// Detects JumpServer / SSH interactive prompt stages from stripped PTY text tails.
+/// Detects authentication and disconnect prompts without interpreting JumpServer menus.
 public enum BastionPromptDetector {
     public static func detect(in recentText: String) -> BastionPromptKind? {
         let lines = recentText.components(separatedBy: .newlines)
@@ -133,10 +127,6 @@ public enum BastionPromptDetector {
             || lastLine.contains("enter passphrase")
             || lastLine.hasSuffix("密码:") {
             return .password
-        }
-
-        if lastLine.hasPrefix("opt>") || tail.contains("请输入您要连接的资产") || tail.contains("enter your choice") {
-            return .jumpServerMenu
         }
 
         if tail.contains("connection to ") && tail.contains(" closed")
