@@ -2,17 +2,23 @@ import AppKit
 import NeuralTermCore
 import SwiftUI
 
-/// Asks for explicit confirmation before running an AI-suggested command that is not classified as read-only.
+/// Returns a normalized safe command, or asks before returning an unclassified command.
 @MainActor
-func confirmRiskyCommandIfNeeded(_ command: String) -> Bool {
-    if SafeCommandClassifier.isSafeReadOnly(command) { return true }
+func approvedAICommandIfNeeded(_ command: String, canNormalizeReadOnlyCommand: Bool = true) -> String? {
+    let normalizedReadOnlyCommand = SafeCommandClassifier.normalizedReadOnlyCommand(command)
+    if canNormalizeReadOnlyCommand, let safeCommand = normalizedReadOnlyCommand {
+        return safeCommand
+    }
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "确认执行此命令？"
-    alert.informativeText = "该命令可能修改或删除数据，AI 无法保证其安全：\n\n\(String(command.prefix(600)))"
+    let reason = normalizedReadOnlyCommand == nil
+        ? "该命令不在只读自动执行白名单中，可能包含复杂 Shell 语法或修改数据。"
+        : "当前终端可能连接到远程或自定义 Shell，无法安全替换为本机系统程序。"
+    alert.informativeText = "\(reason) 请检查后再执行：\n\n\(String(command.prefix(600)))"
     alert.addButton(withTitle: "执行")
     alert.addButton(withTitle: "取消")
-    return alert.runModal() == .alertFirstButtonReturn
+    return alert.runModal() == .alertFirstButtonReturn ? command : nil
 }
 
 private enum UnifiedFeedItem: Identifiable {
@@ -30,7 +36,7 @@ private enum UnifiedFeedItem: Identifiable {
     var sortDate: Date {
         switch self {
         case .command(let b): return b.startedAt
-        case .ai(let a): return a.updatedAt
+        case .ai(let a): return a.createdAt
         }
     }
 }
@@ -68,15 +74,16 @@ struct BlockFeedView: View {
     }
 
     var body: some View {
+        let items = timelineItems
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                    if timelineItems.isEmpty && !filterFailedOnly {
+                    if items.isEmpty && !filterFailedOnly {
                         welcomeHeader
                     } else {
                         HStack(spacing: 8) {
-                            Text("共 \(timelineItems.count) 条记录")
+                            Text("共 \(items.count) 条记录")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
 
@@ -128,7 +135,7 @@ struct BlockFeedView: View {
                             .help("导出当前会话命令、输出与 AI 诊断为 Markdown")
                         }
 
-                        ForEach(timelineItems) { item in
+                        ForEach(items) { item in
                             switch item {
                             case .command(let block):
                                 InPlaceCommandBlockCard(
@@ -194,7 +201,7 @@ struct BlockFeedView: View {
                             }
                         }
 
-                        if timelineItems.isEmpty && filterFailedOnly {
+                        if items.isEmpty && filterFailedOnly {
                             HStack(spacing: 10) {
                                 Image(systemName: "checkmark.seal.fill")
                                     .foregroundStyle(.green)
@@ -221,7 +228,7 @@ struct BlockFeedView: View {
                     .padding(.vertical, 12)
                     .frame(width: max(200, geo.size.width), alignment: .leading)
                 }
-                .onChange(of: timelineItems.count) { _, _ in
+                .onChange(of: items.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) {
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
@@ -244,7 +251,7 @@ struct BlockFeedView: View {
             HStack(spacing: 8) {
                 Image(systemName: "terminal.fill")
                     .foregroundStyle(.blue)
-                Text("NeuralTerm")
+                Text("Termora")
                     .font(.system(size: 14, weight: .semibold))
                 Text("macOS Native · OSC 133 Blocks")
                     .font(.caption)
@@ -791,7 +798,7 @@ private struct AIAssistantBlockCard: View {
                         .textSelection(.enabled)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(theme.isDark ? Color.black.opacity(0.32) : Color.black.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+                        .background(responseSurface, in: RoundedRectangle(cornerRadius: 6))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -814,7 +821,7 @@ private struct AIAssistantBlockCard: View {
                                 .textSelection(.enabled)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(theme.isDark ? Color.black.opacity(0.32) : Color.black.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+                                .background(responseSurface, in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
 
@@ -841,7 +848,7 @@ private struct AIAssistantBlockCard: View {
             if !aiBlock.isLoading, let cmd = suggestedCommand {
                 let isReadOnly = SafeCommandClassifier.isSafeReadOnly(cmd)
                 HStack(spacing: 8) {
-                    Text(isReadOnly ? "只读命令" : "需确认操作")
+                    Text(isReadOnly ? "只读命令" : "需确认命令")
                         .font(.caption2.weight(.medium))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -849,8 +856,8 @@ private struct AIAssistantBlockCard: View {
                         .foregroundStyle(isReadOnly ? Color.green : Color.orange)
 
                     Button {
-                        if confirmRiskyCommandIfNeeded(cmd) {
-                            onRunAgentStep(cmd)
+                        if let approved = approvedAICommandIfNeeded(cmd) {
+                            onRunAgentStep(approved)
                         }
                     } label: {
                         Label("执行并反馈给 AI", systemImage: "arrow.triangle.2.circlepath")
@@ -859,8 +866,8 @@ private struct AIAssistantBlockCard: View {
                     .controlSize(.small)
 
                     Button {
-                        if confirmRiskyCommandIfNeeded(cmd) {
-                            onRunCommand(cmd)
+                        if let approved = approvedAICommandIfNeeded(cmd) {
+                            onRunCommand(approved)
                         }
                     } label: {
                         Label("仅执行", systemImage: "play.fill")
@@ -885,7 +892,7 @@ private struct AIAssistantBlockCard: View {
                         .font(.system(size: 11.5))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(theme.isDark ? Color.black.opacity(0.24) : Color.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                        .background(inputSurface, in: RoundedRectangle(cornerRadius: 6))
                         .onSubmit {
                             let q = followUpText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !q.isEmpty else { return }
@@ -912,10 +919,28 @@ private struct AIAssistantBlockCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.blue.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.blue.opacity(0.3), lineWidth: 1)
         )
+    }
+
+    private var responseSurface: Color {
+        theme.isDark
+            ? Color(red: 0.055, green: 0.07, blue: 0.095).opacity(0.96)
+            : Color(red: 0.985, green: 0.99, blue: 1.0).opacity(0.98)
+    }
+
+    private var inputSurface: Color {
+        theme.isDark
+            ? Color(red: 0.035, green: 0.045, blue: 0.06).opacity(0.98)
+            : Color.white.opacity(0.99)
+    }
+
+    private var cardSurface: Color {
+        theme.isDark
+            ? Color(red: 0.09, green: 0.12, blue: 0.18).opacity(0.97)
+            : Color(red: 0.93, green: 0.96, blue: 1.0).opacity(0.99)
     }
 }

@@ -42,10 +42,21 @@ public enum AIPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct AIProviderProfile: Identifiable, Codable, Equatable {
+    public var id: UUID
+    public var name: String
+    public var baseURLString: String
+    public var modelName: String
+    public var presetID: String?
+    public var discoveredModels: [DiscoveredModel]
+}
+
 @MainActor
 @Observable
 public final class AISettingsModel {
     private enum Keys {
+        static let profiles = "neuralterm.ai.providerProfiles.v1"
+        static let activeProfileID = "neuralterm.ai.activeProviderProfileID.v1"
         static let baseURL = "neuralterm.ai.baseURL"
         static let model = "neuralterm.ai.model"
         static let cachedModels = "neuralterm.ai.cachedModels"
@@ -57,12 +68,59 @@ public final class AISettingsModel {
         static let keychainAccount = "neuralterm.ai.apiKey"
     }
 
+    public private(set) var providerProfiles: [AIProviderProfile] {
+        didSet { Self.persist(profiles: providerProfiles, activeProfileID: activeProfileID, defaults: .standard) }
+    }
+    public private(set) var activeProfileID: UUID {
+        didSet { UserDefaults.standard.set(activeProfileID.uuidString, forKey: Keys.activeProfileID) }
+    }
+
+    public var activeProfileName: String {
+        get { activeProfile.name }
+        set { updateActiveProfile { $0.name = newValue } }
+    }
+
     public var baseURLString: String {
-        didSet { UserDefaults.standard.set(baseURLString, forKey: Keys.baseURL) }
+        get { activeProfile.baseURLString }
+        set {
+            guard newValue != activeProfile.baseURLString else { return }
+            modelRequestToken = UUID()
+            connectionRequestToken = UUID()
+            isLoadingModels = false
+            isTestingConnection = false
+            updateActiveProfile { $0.baseURLString = newValue }
+        }
     }
     public var modelName: String {
-        didSet { UserDefaults.standard.set(modelName, forKey: Keys.model) }
+        get { activeProfile.modelName }
+        set {
+            guard newValue != activeProfile.modelName else { return }
+            connectionRequestToken = UUID()
+            isTestingConnection = false
+            updateActiveProfile { $0.modelName = newValue }
+        }
     }
+    public var apiKey: String {
+        get { keychain.read(account: keychainAccount(for: activeProfileID)) ?? "" }
+        set {
+            guard newValue != apiKey else { return }
+            modelRequestToken = UUID()
+            connectionRequestToken = UUID()
+            isLoadingModels = false
+            isTestingConnection = false
+            let account = keychainAccount(for: activeProfileID)
+            if newValue.isEmpty {
+                keychain.delete(account: account)
+            } else {
+                try? keychain.save(newValue, account: account)
+            }
+        }
+    }
+    public var discoveredModels: [DiscoveredModel] {
+        get { activeProfile.discoveredModels }
+        set { updateActiveProfile { $0.discoveredModels = newValue } }
+    }
+
     public var fontSize: Double {
         didSet { UserDefaults.standard.set(fontSize, forKey: Keys.fontSize) }
     }
@@ -81,23 +139,6 @@ public final class AISettingsModel {
     public var autoRunSafeReadOnlyInAgent: Bool {
         didSet { UserDefaults.standard.set(autoRunSafeReadOnlyInAgent, forKey: Keys.autoRunReadOnly) }
     }
-    public var apiKey: String {
-        didSet {
-            if apiKey.isEmpty {
-                keychain.delete(account: Keys.keychainAccount)
-            } else {
-                try? keychain.save(apiKey, account: Keys.keychainAccount)
-            }
-        }
-    }
-
-    public var discoveredModels: [DiscoveredModel] = [] {
-        didSet {
-            if let data = try? JSONEncoder().encode(discoveredModels) {
-                UserDefaults.standard.set(data, forKey: Keys.cachedModels)
-            }
-        }
-    }
     public var isLoadingModels: Bool = false
     public var modelFetchError: String?
     public var isTestingConnection: Bool = false
@@ -105,10 +146,56 @@ public final class AISettingsModel {
     public var connectionTestSucceeded: Bool?
 
     private let keychain = KeychainStore()
+    private var modelRequestToken = UUID()
+    private var connectionRequestToken = UUID()
+
+    private var activeProfile: AIProviderProfile {
+        providerProfiles.first(where: { $0.id == activeProfileID }) ?? providerProfiles[0]
+    }
 
     public init() {
-        self.baseURLString = UserDefaults.standard.string(forKey: Keys.baseURL) ?? AIPreset.ollama.defaultBaseURL
-        self.modelName = UserDefaults.standard.string(forKey: Keys.model) ?? AIPreset.ollama.defaultModel
+        let defaults = UserDefaults.standard
+        let keychain = KeychainStore()
+
+        if let data = defaults.data(forKey: Keys.profiles),
+           let savedProfiles = try? JSONDecoder().decode([AIProviderProfile].self, from: data),
+           !savedProfiles.isEmpty {
+            let selectedID = defaults.string(forKey: Keys.activeProfileID).flatMap(UUID.init(uuidString:))
+            let profiles = Self.uniqueProfiles(savedProfiles)
+            self.providerProfiles = profiles
+            self.activeProfileID = profiles.first(where: { $0.id == selectedID })?.id ?? profiles[0].id
+        } else {
+            let legacyURL = defaults.string(forKey: Keys.baseURL) ?? AIPreset.ollama.defaultBaseURL
+            let legacyModel = defaults.string(forKey: Keys.model) ?? AIPreset.ollama.defaultModel
+            let legacyModels: [DiscoveredModel]
+            if let data = defaults.data(forKey: Keys.cachedModels),
+               let decoded = try? JSONDecoder().decode([DiscoveredModel].self, from: data) {
+                legacyModels = decoded
+            } else {
+                legacyModels = []
+            }
+
+            let preset = Self.matchingPreset(for: legacyURL)
+            let profileID = UUID()
+            self.providerProfiles = [AIProviderProfile(
+                id: profileID,
+                name: preset?.rawValue ?? "默认配置",
+                baseURLString: legacyURL,
+                modelName: legacyModel,
+                presetID: preset?.id,
+                discoveredModels: legacyModels
+            )]
+            self.activeProfileID = profileID
+
+            if let legacyAPIKey = keychain.read(account: Keys.keychainAccount), !legacyAPIKey.isEmpty {
+                let account = Self.keychainAccount(for: profileID)
+                try? keychain.save(legacyAPIKey, account: account)
+                if keychain.read(account: account) == legacyAPIKey {
+                    keychain.delete(account: Keys.keychainAccount)
+                }
+            }
+        }
+
         self.defaultRawMode = UserDefaults.standard.bool(forKey: Keys.defaultRawMode)
         self.autoRunSafeReadOnlyInAgent = UserDefaults.standard.bool(forKey: Keys.autoRunReadOnly)
         let savedFontSize = UserDefaults.standard.double(forKey: Keys.fontSize)
@@ -116,11 +203,99 @@ public final class AISettingsModel {
         self.selectedThemeID = UserDefaults.standard.string(forKey: Keys.themeID) ?? TerminalTheme.githubDark.id
         let savedOpacity = UserDefaults.standard.object(forKey: Keys.windowOpacity) as? Double
         self.windowOpacity = savedOpacity ?? 0.86
-        self.apiKey = keychain.read(account: Keys.keychainAccount) ?? ""
-        if let data = UserDefaults.standard.data(forKey: Keys.cachedModels),
-           let decoded = try? JSONDecoder().decode([DiscoveredModel].self, from: data) {
-            self.discoveredModels = decoded
+        Self.persist(profiles: self.providerProfiles, activeProfileID: self.activeProfileID, defaults: defaults)
+    }
+
+    public func selectProfile(_ id: UUID) {
+        guard id != activeProfileID, providerProfiles.contains(where: { $0.id == id }) else { return }
+        activeProfileID = id
+        UserDefaults.standard.set(id.uuidString, forKey: Keys.activeProfileID)
+        modelRequestToken = UUID()
+        connectionRequestToken = UUID()
+        isLoadingModels = false
+        modelFetchError = nil
+        isTestingConnection = false
+        connectionTestMessage = nil
+        connectionTestSucceeded = nil
+        Task { await refreshModels() }
+    }
+
+    public func createProfile() {
+        let number = (providerProfiles.filter { $0.name.hasPrefix("新建配置") }.count) + 1
+        let profile = AIProviderProfile(
+            id: UUID(),
+            name: "新建配置 \(number)",
+            baseURLString: AIPreset.custom.defaultBaseURL,
+            modelName: AIPreset.custom.defaultModel,
+            presetID: nil,
+            discoveredModels: []
+        )
+        providerProfiles.append(profile)
+        activeProfileID = profile.id
+        UserDefaults.standard.set(profile.id.uuidString, forKey: Keys.activeProfileID)
+        resetConnectionState()
+    }
+
+    public func deleteActiveProfile() {
+        guard providerProfiles.count > 1 else { return }
+        let removedID = activeProfileID
+        keychain.delete(account: Self.keychainAccount(for: removedID))
+        providerProfiles.removeAll { $0.id == removedID }
+        activeProfileID = providerProfiles[0].id
+        UserDefaults.standard.set(activeProfileID.uuidString, forKey: Keys.activeProfileID)
+        resetConnectionState()
+    }
+
+    private func resetConnectionState() {
+        modelRequestToken = UUID()
+        connectionRequestToken = UUID()
+        isLoadingModels = false
+        modelFetchError = nil
+        isTestingConnection = false
+        connectionTestMessage = nil
+        connectionTestSucceeded = nil
+    }
+
+    private func updateActiveProfile(_ update: (inout AIProviderProfile) -> Void) {
+        guard let index = providerProfiles.firstIndex(where: { $0.id == activeProfileID }) else { return }
+        update(&providerProfiles[index])
+    }
+
+    private static func persist(profiles: [AIProviderProfile], activeProfileID: UUID, defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(profiles) {
+            defaults.set(data, forKey: Keys.profiles)
         }
+        defaults.set(activeProfileID.uuidString, forKey: Keys.activeProfileID)
+    }
+
+    private static func uniqueProfiles(_ profiles: [AIProviderProfile]) -> [AIProviderProfile] {
+        var ids = Set<UUID>()
+        let unique = profiles.filter { ids.insert($0.id).inserted }
+        return unique.isEmpty ? [AIProviderProfile(
+            id: UUID(),
+            name: AIPreset.ollama.rawValue,
+            baseURLString: AIPreset.ollama.defaultBaseURL,
+            modelName: AIPreset.ollama.defaultModel,
+            presetID: AIPreset.ollama.id,
+            discoveredModels: []
+        )] : unique
+    }
+
+    private static func matchingPreset(for baseURL: String) -> AIPreset? {
+        guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return AIPreset.allCases.first { preset in
+            guard let presetURL = URL(string: preset.defaultBaseURL) else { return false }
+            return url.host?.lowercased() == presetURL.host?.lowercased()
+                && (url.port ?? (url.scheme == "https" ? 443 : 80)) == (presetURL.port ?? (presetURL.scheme == "https" ? 443 : 80))
+        }
+    }
+
+    private static func keychainAccount(for profileID: UUID) -> String {
+        "neuralterm.ai.profile.\(profileID.uuidString.lowercased()).apiKey"
+    }
+
+    private func keychainAccount(for profileID: UUID) -> String {
+        Self.keychainAccount(for: profileID)
     }
 
     public func adjustFontSize(delta: Double) {
@@ -148,9 +323,7 @@ public final class AISettingsModel {
                 appendUnique(m.id)
             }
         } else {
-            let matchedPreset = AIPreset.allCases.first(where: {
-                baseURLString.localizedCaseInsensitiveContains($0.defaultBaseURL.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: ""))
-            }) ?? .ollama
+            let matchedPreset = AIPreset.allCases.first(where: { $0.id == activeProfile.presetID }) ?? .custom
             for m in matchedPreset.recommendedModels {
                 appendUnique(m)
             }
@@ -161,52 +334,95 @@ public final class AISettingsModel {
     }
 
     public func applyPreset(_ preset: AIPreset) {
-        baseURLString = preset.defaultBaseURL
-        modelName = preset.defaultModel
-        discoveredModels = []
-        modelFetchError = nil
+        if let existing = providerProfiles.first(where: { $0.presetID == preset.id }) {
+            selectProfile(existing.id)
+            return
+        }
+
+        let profile = AIProviderProfile(
+            id: UUID(),
+            name: preset.rawValue,
+            baseURLString: preset.defaultBaseURL,
+            modelName: preset.defaultModel,
+            presetID: preset.id,
+            discoveredModels: []
+        )
+        providerProfiles.append(profile)
+        activeProfileID = profile.id
+        UserDefaults.standard.set(profile.id.uuidString, forKey: Keys.activeProfileID)
+        resetConnectionState()
         Task { await refreshModels() }
     }
 
     public func refreshModels() async {
+        let profileID = activeProfileID
+        let requestToken = UUID()
+        modelRequestToken = requestToken
         let trimmedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmedURL) else {
             modelFetchError = ModelDiscoveryError.invalidURL.localizedDescription
+            isLoadingModels = false
+            RuntimeLog.warning("ai.models.invalid_endpoint")
             return
         }
 
+        let requestAPIKey = apiKey
+        RuntimeLog.info("ai.models.refresh.started")
         isLoadingModels = true
         modelFetchError = nil
         do {
-            let fetched = try await ModelDiscoveryService.fetchModels(baseURL: url, apiKey: apiKey)
+            let fetched = try await ModelDiscoveryService.fetchModels(baseURL: url, apiKey: requestAPIKey)
+            guard modelRequestToken == requestToken,
+                  activeProfileID == profileID,
+                  baseURLString.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedURL,
+                  apiKey == requestAPIKey else { return }
             discoveredModels = fetched
             if !fetched.isEmpty && !fetched.contains(where: { $0.id == modelName }) {
                 modelName = fetched[0].id
             }
+            RuntimeLog.info("ai.models.refresh.completed", fields: ["model_count": String(fetched.count)])
         } catch {
+            guard modelRequestToken == requestToken, activeProfileID == profileID else { return }
             modelFetchError = error.localizedDescription
+            RuntimeLog.error("ai.models.refresh.failed", fields: RuntimeLog.errorDetails(error))
         }
-        isLoadingModels = false
+        if modelRequestToken == requestToken {
+            isLoadingModels = false
+        }
     }
 
     public func testConnection() async {
+        let profileID = activeProfileID
         guard let provider = makeProvider() else {
             connectionTestSucceeded = false
             connectionTestMessage = "无效的 Base URL，请检查地址格式。"
+            RuntimeLog.warning("ai.connection_test.invalid_endpoint")
             return
         }
+        let requestToken = UUID()
+        connectionRequestToken = requestToken
+        RuntimeLog.info("ai.connection_test.started", fields: ["model": modelName])
         isTestingConnection = true
         connectionTestMessage = nil
         connectionTestSucceeded = nil
         do {
             let latencyMs = try await provider.testConnection()
+            guard connectionRequestToken == requestToken, activeProfileID == profileID else { return }
             connectionTestSucceeded = true
             connectionTestMessage = "连接正常（首字响应 \(latencyMs) ms · \(modelName)）"
+            RuntimeLog.info("ai.connection_test.completed", fields: [
+                "model": modelName,
+                "latency_ms": String(latencyMs)
+            ])
         } catch {
+            guard connectionRequestToken == requestToken, activeProfileID == profileID else { return }
             connectionTestSucceeded = false
             connectionTestMessage = error.localizedDescription
+            RuntimeLog.error("ai.connection_test.failed", fields: RuntimeLog.errorDetails(error))
         }
-        isTestingConnection = false
+        if connectionRequestToken == requestToken {
+            isTestingConnection = false
+        }
     }
 
     public func makeProvider() -> OpenAICompatibleProvider? {
@@ -265,7 +481,7 @@ final class TerminalSessionController: Identifiable {
     let settings: AISettingsModel
     let bastionStore: BastionStore
 
-    var title: String = "NeuralTerm"
+    var title: String = "Termora"
     var renderRevision: UInt64 = 0
     var scrollOffset: Int = 0
     var isRunning: Bool = false
@@ -329,6 +545,7 @@ final class TerminalSessionController: Identifiable {
     private let contextBuilder = ContextBuilder()
     private let initialDirectory: String
     private var aiTask: Task<Void, Never>?
+    private var activeAgentBridge: AgentSDKBridge?
     private var gitRefreshTask: Task<Void, Never>?
     private var hasStarted = false
     private var pendingAutoConnectBastion = false
@@ -361,7 +578,7 @@ final class TerminalSessionController: Identifiable {
         }
         emulator.onTitleChanged = { [weak self] newTitle in
             Task { @MainActor [weak self] in
-                self?.title = newTitle.isEmpty ? "NeuralTerm" : newTitle
+                self?.title = newTitle.isEmpty ? "Termora" : newTitle
             }
         }
     }
@@ -396,6 +613,7 @@ final class TerminalSessionController: Identifiable {
     }
 
     func restartShell(cols: Int = 100, rows: Int = 32) {
+        RuntimeLog.info("shell.restart.requested", fields: ["remote": String(activeBastionProfile != nil)])
         pty.terminate()
         blockStore.clear()
         aiBlocks.removeAll()
@@ -412,21 +630,29 @@ final class TerminalSessionController: Identifiable {
 
     func reconnectBastion() {
         guard let profile = activeBastionProfile else { return }
+        RuntimeLog.info("bastion.reconnect.requested")
         detectedBastionPrompt = nil
         sendInput("\(profile.sshCommandLine)\r")
     }
 
     func shutdown() {
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         gitRefreshTask?.cancel()
         pty.terminate()
     }
 
     func cancelAI() {
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         aiTask = nil
         isGeneratingRawAI = false
         isGeneratingInlineAI = false
+    }
+
+    private func cancelActiveAgentBridge() {
+        activeAgentBridge?.cancel()
+        activeAgentBridge = nil
     }
 
     private func launchShell(cols: Int, rows: Int) {
@@ -461,6 +687,15 @@ final class TerminalSessionController: Identifiable {
                             if wasRunning && !self.isCommandCurrentlyExecuting,
                                let started = finishedCandidate?.startedAt {
                                 let elapsed = Date().timeIntervalSince(started)
+                                let exitCode = finishedCandidate?.exitCode
+                                RuntimeLog.info(
+                                    exitCode.map { $0 == 0 ? "shell.command.completed" : "shell.command.failed" } ?? "shell.command.finished",
+                                    fields: [
+                                        "exit_code": exitCode.map(String.init) ?? "unknown",
+                                        "duration_ms": String(Int(elapsed * 1_000)),
+                                        "output_chars": String(finishedCandidate?.output.count ?? 0)
+                                    ]
+                                )
                                 if elapsed >= 3.0 {
                                     self.onLongCommandFinished?(finishedCandidate?.isFailed == true)
                                 }
@@ -483,6 +718,7 @@ final class TerminalSessionController: Identifiable {
                     }
                 },
                 onExit: { [weak self] code in
+                    RuntimeLog.info("pty.exited", fields: ["exit_code": code.map(String.init) ?? "unknown"])
                     Task { @MainActor [weak self] in
                         self?.isRunning = false
                         self?.isAutoPassthroughActive = false
@@ -491,6 +727,7 @@ final class TerminalSessionController: Identifiable {
                     }
                 }
             )
+            RuntimeLog.info("pty.started", fields: ["remote": String(activeBastionProfile != nil)])
 
             if pendingAutoConnectBastion, let profile = activeBastionProfile {
                 Task { @MainActor [weak self] in
@@ -503,6 +740,7 @@ final class TerminalSessionController: Identifiable {
         } catch {
             isRunning = false
             inlineAIError = error.localizedDescription
+            RuntimeLog.error("pty.start.failed", fields: RuntimeLog.errorDetails(error))
         }
     }
 
@@ -871,6 +1109,7 @@ final class TerminalSessionController: Identifiable {
         }
 
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         isGeneratingInlineAI = true
         inlineAIError = nil
 
@@ -889,6 +1128,7 @@ final class TerminalSessionController: Identifiable {
         }
 
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         if aiBlock.turns.isEmpty {
             aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(role: "user", text: aiBlock.prompt))
             if !aiBlock.responseText.isEmpty {
@@ -949,12 +1189,15 @@ final class TerminalSessionController: Identifiable {
     func runAgentStep(for aiBlock: AIAssistantBlock, command: String) {
         let cleanCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCmd.isEmpty else { return }
+        RuntimeLog.info("agent.step.started", fields: ["observation_count": String(aiBlock.observations.count)])
         guard let provider = settings.makeProvider() else {
             aiBlock.errorMessage = "无效的 LLM Base URL，请点击「AI 设置」检查。"
+            RuntimeLog.warning("agent.step.invalid_endpoint")
             return
         }
 
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         aiBlock.isLoading = true
         aiBlock.errorMessage = nil
         aiBlock.responseText = "正在执行 `$ \(cleanCmd)` …"
@@ -1017,6 +1260,7 @@ final class TerminalSessionController: Identifiable {
         for aiBlock: AIAssistantBlock,
         provider: OpenAICompatibleProvider
     ) async {
+        let runStartedAt = Date()
         let context = contextBuilder.build(
             currentDirectory: blockStore.currentDirectory,
             gitStatus: gitStatus,
@@ -1029,30 +1273,52 @@ final class TerminalSessionController: Identifiable {
         aiBlock.turns.append(OpenAICompatibleProvider.AIConversationTurn(id: assistantTurnID, role: "assistant", text: ""))
         let assistantIdx = aiBlock.turns.count - 1
 
-        var accumulated = ""
+        let bridge = AgentSDKBridge()
+        activeAgentBridge = bridge
         do {
             let promptTurns = Array(aiBlock.turns.dropLast())
-            for try await chunk in provider.streamConversation(
-                turns: promptTurns,
-                context: context,
-                isRemoteScreen: false
-            ) {
-                switch chunk {
-                case .thinking(let t):
-                    aiBlock.thinkingChars += t.count
-                case .delta(let text):
-                    accumulated += text
-                    let cleaned = Self.stripThinkOnly(accumulated)
-                    aiBlock.responseText = cleaned
-                    aiBlock.updatedAt = Date()
-                    if aiBlock.turns.indices.contains(assistantIdx) {
-                        aiBlock.turns[assistantIdx].text = cleaned
+            let contextText = makeAgentTerminalContext(context, aiBlock: aiBlock)
+            RuntimeLog.info("agent.run.started", fields: [
+                "model": provider.config.model,
+                "turn_count": String(promptTurns.count),
+                "remote": String(activeBastionProfile != nil),
+                "safe_readonly_autorun": String(settings.autoRunSafeReadOnlyInAgent)
+            ])
+            let sdkOutput: String
+            var usedCompatibilityMode = false
+            do {
+                sdkOutput = try await bridge.run(
+                    config: provider.config,
+                    turns: promptTurns,
+                    terminalContext: contextText,
+                    onToolCall: { [weak self] command in
+                        guard let self else {
+                            return AgentSDKToolResult(
+                                executed: false,
+                                output: "Termora terminal session is no longer available.",
+                                requiresApproval: true
+                            )
+                        }
+                        return await self.handleAgentToolCall(command, for: aiBlock)
                     }
-                case .completed:
-                    break
-                }
+                )
+            } catch let error as AgentSDKBridgeError where error.isUnsupportedToolCalling {
+                usedCompatibilityMode = true
+                RuntimeLog.warning("agent.compatibility_fallback", fields: ["model": provider.config.model])
+                aiBlock.responseText = "当前模型不支持工具调用，正在切换兼容模式…"
+                sdkOutput = try await streamCompatibilityConversation(
+                    turns: promptTurns,
+                    provider: provider,
+                    context: context,
+                    aiBlock: aiBlock,
+                    assistantIdx: assistantIdx
+                )
             }
-            let finalText = Self.stripThinkOnly(accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
+            if activeAgentBridge === bridge { activeAgentBridge = nil }
+            let rawFinalText = sdkOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalText = usedCompatibilityMode && !rawFinalText.isEmpty
+                ? "当前模型不支持工具调用，已切换兼容模式。\n\n\(rawFinalText)"
+                : rawFinalText
             if !finalText.isEmpty {
                 aiBlock.responseText = finalText
                 aiBlock.updatedAt = Date()
@@ -1060,28 +1326,188 @@ final class TerminalSessionController: Identifiable {
                     aiBlock.turns[assistantIdx].text = finalText
                 }
                 aiBlock.isLoading = false
+                RuntimeLog.info("agent.run.completed", fields: [
+                    "model": provider.config.model,
+                    "duration_ms": String(Int(Date().timeIntervalSince(runStartedAt) * 1_000)),
+                    "response_chars": String(finalText.count),
+                    "tool_calls": String(aiBlock.observations.count),
+                    "compatibility_mode": String(usedCompatibilityMode)
+                ])
 
                 // Optional safe auto-run for read-only commands (capped at 3 automatic steps)
                 if settings.autoRunSafeReadOnlyInAgent,
                    aiBlock.observations.count < 3,
                    let cmd = extractSuggestedCommand(from: finalText),
-                   SafeCommandClassifier.isSafeReadOnly(cmd),
-                   !aiBlock.observations.contains(where: { $0.command == cmd }) {
-                    runAgentStep(for: aiBlock, command: cmd)
+                   let safeCommand = SafeCommandClassifier.normalizedReadOnlyCommand(cmd),
+                   !aiBlock.observations.contains(where: { $0.command == safeCommand }) {
+                    runAgentStep(for: aiBlock, command: safeCommand)
                 }
                 return
             } else {
                 aiBlock.turns.removeAll { $0.id == assistantTurnID }
                 aiBlock.errorMessage = LLMProviderError.emptyResponse.localizedDescription
+                RuntimeLog.error("agent.run.empty_response", fields: [
+                    "model": provider.config.model,
+                    "duration_ms": String(Int(Date().timeIntervalSince(runStartedAt) * 1_000))
+                ])
             }
         } catch is CancellationError {
+            if activeAgentBridge === bridge { activeAgentBridge = nil }
             aiBlock.turns.removeAll { $0.id == assistantTurnID && $0.text.isEmpty }
             aiBlock.errorMessage = "已取消"
+            RuntimeLog.warning("agent.run.cancelled", fields: ["model": provider.config.model])
         } catch {
+            if activeAgentBridge === bridge { activeAgentBridge = nil }
             aiBlock.turns.removeAll { $0.id == assistantTurnID && $0.text.isEmpty }
-            aiBlock.errorMessage = error.localizedDescription
+            aiBlock.errorMessage = SecretRedactor().redact(error.localizedDescription).text
+            var fields = RuntimeLog.errorDetails(error)
+            fields["model"] = provider.config.model
+            fields["duration_ms"] = String(Int(Date().timeIntervalSince(runStartedAt) * 1_000))
+            RuntimeLog.error("agent.run.failed", fields: fields)
         }
         aiBlock.isLoading = false
+    }
+
+    private func streamCompatibilityConversation(
+        turns: [OpenAICompatibleProvider.AIConversationTurn],
+        provider: OpenAICompatibleProvider,
+        context: TerminalAIContext,
+        aiBlock: AIAssistantBlock,
+        assistantIdx: Int
+    ) async throws -> String {
+        var accumulated = ""
+        for try await chunk in provider.streamConversation(turns: turns, context: context, isRemoteScreen: false) {
+            switch chunk {
+            case .thinking(let text):
+                aiBlock.thinkingChars += text.count
+            case .delta(let text):
+                accumulated += text
+                let cleaned = Self.stripThinkOnly(accumulated)
+                aiBlock.responseText = cleaned
+                aiBlock.updatedAt = Date()
+                if aiBlock.turns.indices.contains(assistantIdx) {
+                    aiBlock.turns[assistantIdx].text = cleaned
+                }
+            case .completed:
+                break
+            }
+        }
+        return Self.stripThinkOnly(accumulated)
+    }
+
+    private func makeAgentTerminalContext(_ context: TerminalAIContext, aiBlock: AIAssistantBlock) -> String {
+        let gitLine = context.gitStatus.map { "\($0.branch)\($0.isDirty ? " (dirty)" : "")" } ?? "none"
+        let recentCommands = context.recentBlocks.map { block in
+            let exitCode = block.exitCode.map(String.init) ?? "running/unknown"
+            return "$ \(block.command) (exit \(exitCode))\n\(block.output)"
+        }.joined(separator: "\n\n")
+        let screen = SecretRedactor().redact(emulator.recentPlainText(maxLines: 45))
+        aiBlock.redactionCount += screen.redactionCount
+        lastRedactionCount += screen.redactionCount
+        let text = """
+        CWD: \(context.currentDirectory)
+        Git: \(gitLine)
+
+        Recent commands:
+        \(recentCommands.isEmpty ? "(none)" : recentCommands)
+
+        Current terminal screen:
+        \(screen.text)
+        """
+        return String(text.suffix(12_000))
+    }
+
+    private func handleAgentToolCall(_ rawCommand: String, for aiBlock: AIAssistantBlock) async -> AgentSDKToolResult {
+        let command = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty, command.count <= 2_000 else {
+            RuntimeLog.warning("agent.tool.denied", fields: ["reason": "empty_or_too_long"])
+            return AgentSDKToolResult(
+                executed: false,
+                output: "Command is empty or exceeds Termora's 2,000-character limit. Present a shorter command for the user to approve.",
+                requiresApproval: true
+            )
+        }
+        guard !InteractiveCommandClassifier.isInteractiveOrRemote(command) else {
+            RuntimeLog.warning("agent.tool.denied", fields: ["reason": "interactive_or_remote"])
+            return AgentSDKToolResult(
+                executed: false,
+                output: "This command may start an interactive or remote shell, so Termora did not execute it through the Agent tool. Present it as a command for the user to review and run manually.",
+                requiresApproval: true
+            )
+        }
+        guard blockStore.activeBlock == nil else {
+            RuntimeLog.warning("agent.tool.denied", fields: ["reason": "terminal_busy"])
+            return AgentSDKToolResult(
+                executed: false,
+                output: "A terminal command is already running. Do not retry; present the command for the user to run after the terminal is idle.",
+                requiresApproval: true
+            )
+        }
+
+        guard settings.autoRunSafeReadOnlyInAgent,
+              aiBlock.observations.count < 3,
+              let safeCommand = SafeCommandClassifier.normalizedReadOnlyCommand(command),
+              !aiBlock.observations.contains(where: { $0.command == safeCommand }) else {
+            RuntimeLog.warning("agent.tool.denied", fields: ["reason": "approval_required_or_step_limit"])
+            return AgentSDKToolResult(
+                executed: false,
+                output: "Termora did not execute this command. It requires user approval in the AI card, or automatic read-only execution is disabled. Do not retry it; include the command in one fenced sh code block so the user can review and approve it.",
+                requiresApproval: true
+            )
+        }
+
+        let baselineBlockCount = blockStore.blocks.count
+        RuntimeLog.info("agent.tool.approved", fields: ["observation_count": String(aiBlock.observations.count)])
+        executeShellCommand(safeCommand)
+        for _ in 0..<250 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled {
+                RuntimeLog.warning("agent.tool.cancelled")
+                return AgentSDKToolResult(
+                    executed: false,
+                    output: "Agent run was cancelled while waiting for terminal output.",
+                    requiresApproval: false
+                )
+            }
+            if blockStore.blocks.count > baselineBlockCount,
+               let latest = blockStore.blocks.last,
+               !latest.isRunning {
+                return recordAgentToolObservation(safeCommand, block: latest, fallbackOutput: nil, aiBlock: aiBlock)
+            }
+        }
+        return recordAgentToolObservation(
+            safeCommand,
+            block: nil,
+            fallbackOutput: emulator.recentPlainText(maxLines: 60),
+            aiBlock: aiBlock
+        )
+    }
+
+    private func recordAgentToolObservation(
+        _ command: String,
+        block: CommandBlock?,
+        fallbackOutput: String?,
+        aiBlock: AIAssistantBlock
+    ) -> AgentSDKToolResult {
+        let redacted = SecretRedactor().redact(String((block?.output ?? fallbackOutput ?? "").suffix(4_000)))
+        aiBlock.redactionCount += redacted.redactionCount
+        lastRedactionCount = aiBlock.redactionCount
+        let exitCode = block?.exitCode
+        aiBlock.observations.append(
+            OpenAICompatibleProvider.AgentObservation(command: command, exitCode: exitCode, output: redacted.text)
+        )
+        aiBlock.updatedAt = Date()
+        RuntimeLog.info("agent.tool.completed", fields: [
+            "exit_code": exitCode.map(String.init) ?? "unknown",
+            "output_chars": String(redacted.text.count),
+            "redacted_count": String(redacted.redactionCount)
+        ])
+        return AgentSDKToolResult(
+            executed: true,
+            output: redacted.text.isEmpty ? "(no output)" : redacted.text,
+            exitCode: exitCode.map(Int.init),
+            requiresApproval: false
+        )
     }
 
     /// Streams multi-turn conversation using live screen + scrollback context inside SSH / JumpServer / Raw mode.
@@ -1090,10 +1516,12 @@ final class TerminalSessionController: Identifiable {
         guard !prompt.isEmpty else { return }
         guard let provider = settings.makeProvider() else {
             rawAIError = "无效的 LLM Base URL，请点击右上角模型设置检查。"
+            RuntimeLog.warning("ai.remote.invalid_endpoint")
             return
         }
 
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         rawAIPromptText = ""
         rawAIError = nil
         isGeneratingRawAI = true
@@ -1104,6 +1532,13 @@ final class TerminalSessionController: Identifiable {
         lastRedactionCount = redactedScreen.redactionCount
 
         let attachedScreen: String? = (redactedScreen.text != rawLastSnapshottedScreen) ? redactedScreen.text : nil
+        let runStartedAt = Date()
+        RuntimeLog.info("ai.remote.run.started", fields: [
+            "model": provider.config.model,
+            "turn_count": String(rawConversation.count),
+            "screen_attached": String(attachedScreen != nil),
+            "redacted_count": String(redactedScreen.redactionCount)
+        ])
         if attachedScreen != nil {
             rawLastSnapshottedScreen = redactedScreen.text
         }
@@ -1166,17 +1601,31 @@ final class TerminalSessionController: Identifiable {
                     if self.rawConversation.indices.contains(assistantIndex) {
                         self.rawConversation[assistantIndex].text = finalText
                     }
+                    RuntimeLog.info("ai.remote.run.completed", fields: [
+                        "model": provider.config.model,
+                        "duration_ms": String(Int(Date().timeIntervalSince(runStartedAt) * 1_000)),
+                        "response_chars": String(finalText.count)
+                    ])
                 } else {
                     self.rawConversation.removeAll { $0.id == assistantID }
                     self.rawGeneratedCommand = ""
                     self.rawAIError = LLMProviderError.emptyResponse.localizedDescription
+                    RuntimeLog.error("ai.remote.run.empty_response", fields: [
+                        "model": provider.config.model,
+                        "duration_ms": String(Int(Date().timeIntervalSince(runStartedAt) * 1_000))
+                    ])
                 }
             } catch is CancellationError {
                 self.rawConversation.removeAll { $0.id == assistantID && ($0.text.isEmpty || $0.text.hasPrefix("思考中…")) }
+                RuntimeLog.warning("ai.remote.run.cancelled", fields: ["model": provider.config.model])
             } catch {
                 self.rawConversation.removeAll { $0.id == assistantID && ($0.text.isEmpty || $0.text.hasPrefix("思考中…")) }
                 self.rawGeneratedCommand = ""
                 self.rawAIError = error.localizedDescription
+                var fields = RuntimeLog.errorDetails(error)
+                fields["model"] = provider.config.model
+                fields["duration_ms"] = String(Int(Date().timeIntervalSince(runStartedAt) * 1_000))
+                RuntimeLog.error("ai.remote.run.failed", fields: fields)
             }
             self.isGeneratingRawAI = false
         }
@@ -1184,6 +1633,7 @@ final class TerminalSessionController: Identifiable {
 
     func clearRawConversation() {
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         isGeneratingRawAI = false
         rawConversation.removeAll()
         rawGeneratedCommand = ""
@@ -1216,10 +1666,12 @@ final class TerminalSessionController: Identifiable {
             let state = BlockDiagnosisState()
             state.errorMessage = "无效的 LLM Base URL，请在设置中检查。"
             diagnoses[block.id] = state
+            RuntimeLog.warning("ai.diagnosis.invalid_endpoint")
             return
         }
 
         aiTask?.cancel()
+        cancelActiveAgentBridge()
         let state = BlockDiagnosisState()
         state.isLoading = true
         diagnoses[block.id] = state
@@ -1231,6 +1683,11 @@ final class TerminalSessionController: Identifiable {
             targetBlock: block
         )
         state.redactionCount = context.redactionCount
+        let runStartedAt = Date()
+        RuntimeLog.info("ai.diagnosis.started", fields: [
+            "model": provider.config.model,
+            "context_redacted_count": String(context.redactionCount)
+        ])
 
         aiTask = Task { [weak self] in
             guard let self else { return }
@@ -1250,10 +1707,19 @@ final class TerminalSessionController: Identifiable {
                         break
                     }
                 }
+                RuntimeLog.info("ai.diagnosis.completed", fields: [
+                    "model": provider.config.model,
+                    "duration_ms": String(Int(Date().timeIntervalSince(runStartedAt) * 1_000)),
+                    "response_chars": String(state.text.count)
+                ])
             } catch is CancellationError {
-                // ignore
+                RuntimeLog.warning("ai.diagnosis.cancelled", fields: ["model": provider.config.model])
             } catch {
                 state.errorMessage = error.localizedDescription
+                var fields = RuntimeLog.errorDetails(error)
+                fields["model"] = provider.config.model
+                fields["duration_ms"] = String(Int(Date().timeIntervalSince(runStartedAt) * 1_000))
+                RuntimeLog.error("ai.diagnosis.failed", fields: fields)
             }
             state.isLoading = false
         }
@@ -1343,7 +1809,7 @@ final class TerminalSessionController: Identifiable {
 
         let df = ISO8601DateFormatter()
         var lines: [String] = []
-        lines.append("# NeuralTerm 会话记录")
+        lines.append("# Termora 会话记录")
         lines.append("")
         lines.append("- **导出时间**: \(df.string(from: Date()))")
         lines.append("- **当前目录**: `\(blockStore.currentDirectory)`")

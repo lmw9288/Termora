@@ -23,6 +23,43 @@ private struct PersistedWorkspace: Codable {
     let selectedTabIndex: Int
 }
 
+indirect enum WorkspaceLaunchNode: Codable, Equatable {
+    case leaf(cwd: String, isClassicRaw: Bool, bastionProfileID: UUID?)
+    case split(axis: SplitAxis, first: WorkspaceLaunchNode, second: WorkspaceLaunchNode)
+
+    var paneCount: Int {
+        switch self {
+        case .leaf:
+            return 1
+        case .split(_, let first, let second):
+            return first.paneCount + second.paneCount
+        }
+    }
+
+    var bastionProfileIDs: [UUID] {
+        switch self {
+        case .leaf(_, _, let profileID):
+            return profileID.map { [$0] } ?? []
+        case .split(_, let first, let second):
+            return first.bastionProfileIDs + second.bastionProfileIDs
+        }
+    }
+}
+
+struct WorkspaceLaunchPreset: Identifiable, Codable, Equatable {
+    let id: UUID
+    var name: String
+    var createdAt: Date
+    var root: WorkspaceLaunchNode
+
+    init(id: UUID = UUID(), name: String, createdAt: Date = Date(), root: WorkspaceLaunchNode) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+        self.root = root
+    }
+}
+
 indirect enum SplitNode: Identifiable {
     case leaf(TerminalSessionController)
     case split(id: UUID, axis: SplitAxis, first: SplitNode, second: SplitNode)
@@ -133,11 +170,15 @@ final class TerminalTab: Identifiable {
 @Observable
 final class WorkspaceStore {
     private static let layoutStorageKey = "NeuralTerm.WorkspaceLayout.v1"
+    private static let launchPresetsStorageKey = "Termora.WorkspaceLaunchPresets.v1"
 
     let aiSettings = AISettingsModel()
     let bastionStore = BastionStore()
     let snippetStore = SnippetStore()
     var tabs: [TerminalTab] = []
+    var launchPresets: [WorkspaceLaunchPreset] = [] {
+        didSet { saveLaunchPresets() }
+    }
     var selectedTabID: UUID {
         didSet {
             for session in activeTab.root.allSessions {
@@ -149,6 +190,11 @@ final class WorkspaceStore {
     }
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: Self.launchPresetsStorageKey),
+           let decoded = try? JSONDecoder().decode([WorkspaceLaunchPreset].self, from: data) {
+            self.launchPresets = decoded
+        }
+
         if let restored = Self.loadPersistedWorkspace(), !restored.tabs.isEmpty {
             var loadedTabs: [TerminalTab] = []
             for savedTab in restored.tabs {
@@ -228,6 +274,7 @@ final class WorkspaceStore {
     }
 
     func connectBastion(_ profile: BastionProfile) {
+        RuntimeLog.info("bastion.connect.requested")
         let session = TerminalSessionController(
             settings: aiSettings,
             bastionStore: bastionStore,
@@ -266,6 +313,49 @@ final class WorkspaceStore {
         tab.focusedPaneID = newSession.id
         refreshBroadcastHandlers(for: tab)
         saveLayout()
+    }
+
+    @discardableResult
+    func saveActiveTabAsLaunchPreset(name: String) -> WorkspaceLaunchPreset? {
+        let cleanedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedName.isEmpty else { return nil }
+
+        let preset = WorkspaceLaunchPreset(
+            name: cleanedName,
+            root: Self.makeLaunchNode(from: activeTab.root)
+        )
+        launchPresets.removeAll { $0.name.localizedCaseInsensitiveCompare(cleanedName) == .orderedSame }
+        launchPresets.insert(preset, at: 0)
+        RuntimeLog.info("workspace.preset.saved", fields: [
+            "pane_count": String(preset.root.paneCount),
+            "remote_pane_count": String(preset.root.bastionProfileIDs.count)
+        ])
+        return preset
+    }
+
+    func deleteLaunchPreset(_ id: UUID) {
+        launchPresets.removeAll { $0.id == id }
+    }
+
+    func canLaunch(_ preset: WorkspaceLaunchPreset) -> Bool {
+        let availableProfileIDs = Set(bastionStore.profiles.map(\.id))
+        return preset.root.bastionProfileIDs.allSatisfy(availableProfileIDs.contains)
+    }
+
+    @discardableResult
+    func launch(_ preset: WorkspaceLaunchPreset) -> Bool {
+        guard canLaunch(preset) else { return false }
+        let root = Self.buildLaunchNode(from: preset.root, settings: aiSettings, bastionStore: bastionStore)
+        let tab = TerminalTab(root: root, customTitle: preset.name)
+        refreshBroadcastHandlers(for: tab)
+        tabs.append(tab)
+        selectedTabID = tab.id
+        saveLayout()
+        RuntimeLog.info("workspace.preset.launched", fields: [
+            "pane_count": String(preset.root.paneCount),
+            "remote_pane_count": String(preset.root.bastionProfileIDs.count)
+        ])
+        return true
     }
 
     func closeActivePane() {
@@ -366,6 +456,50 @@ final class WorkspaceStore {
         }
     }
 
+    private static func makeLaunchNode(from node: SplitNode) -> WorkspaceLaunchNode {
+        switch node {
+        case .leaf(let session):
+            return .leaf(
+                cwd: session.blockStore.currentDirectory,
+                isClassicRaw: session.isClassicRawMode,
+                bastionProfileID: session.activeBastionProfile?.id
+            )
+        case .split(_, let axis, let first, let second):
+            return .split(
+                axis: axis,
+                first: makeLaunchNode(from: first),
+                second: makeLaunchNode(from: second)
+            )
+        }
+    }
+
+    private static func buildLaunchNode(
+        from node: WorkspaceLaunchNode,
+        settings: AISettingsModel,
+        bastionStore: BastionStore
+    ) -> SplitNode {
+        switch node {
+        case .leaf(let cwd, let isClassicRaw, let profileID):
+            let validCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
+            let profile = profileID.flatMap { id in bastionStore.profiles.first { $0.id == id } }
+            let session = TerminalSessionController(
+                settings: settings,
+                bastionStore: bastionStore,
+                initialDirectory: validCWD,
+                bastionProfile: profile
+            )
+            session.isClassicRawMode = isClassicRaw
+            return .leaf(session)
+        case .split(let axis, let first, let second):
+            return .split(
+                id: UUID(),
+                axis: axis,
+                first: buildLaunchNode(from: first, settings: settings, bastionStore: bastionStore),
+                second: buildLaunchNode(from: second, settings: settings, bastionStore: bastionStore)
+            )
+        }
+    }
+
     private static func buildSplitNode(
         from persisted: PersistedSplitNode,
         settings: AISettingsModel,
@@ -390,6 +524,11 @@ final class WorkspaceStore {
     private static func loadPersistedWorkspace() -> PersistedWorkspace? {
         guard let data = UserDefaults.standard.data(forKey: layoutStorageKey) else { return nil }
         return try? JSONDecoder().decode(PersistedWorkspace.self, from: data)
+    }
+
+    private func saveLaunchPresets() {
+        guard let data = try? JSONEncoder().encode(launchPresets) else { return }
+        UserDefaults.standard.set(data, forKey: Self.launchPresetsStorageKey)
     }
 
     func focusNextPane() {

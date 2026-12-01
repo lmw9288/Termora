@@ -10,6 +10,17 @@ private final class NeuralTermAppDelegate: NSObject, NSApplicationDelegate {
         } else if let named = NSImage(named: NSImage.Name("AppIcon")) {
             NSApp.applicationIconImage = named
         }
+
+        let info = Bundle.main.infoDictionary ?? [:]
+        RuntimeLog.info("app.launch", fields: [
+            "version": info["CFBundleShortVersionString"] as? String ?? "unknown",
+            "build": info["CFBundleVersion"] as? String ?? "unknown",
+            "macos": ProcessInfo.processInfo.operatingSystemVersionString
+        ])
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        RuntimeLog.info("app.terminate")
     }
 }
 
@@ -154,6 +165,12 @@ struct NeuralTermApp: App {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
+
+            CommandGroup(after: .help) {
+                Button("打开运行日志文件夹") {
+                    RuntimeLog.openFolder()
+                }
+            }
         }
     }
 }
@@ -163,6 +180,7 @@ private struct WorkspaceRootView: View {
     @Binding var showSettingsSheet: Bool
     @Binding var showBastionSheet: Bool
     @Binding var showCommandPalette: Bool
+    @State private var showWorkspacePresetsSheet = false
     @State private var renamingTab: TerminalTab?
     @State private var renameDraft = ""
 
@@ -245,11 +263,15 @@ private struct WorkspaceRootView: View {
                 workspace.connectBastion(profile)
             }
         }
+        .sheet(isPresented: $showWorkspacePresetsSheet) {
+            WorkspacePresetsSheet(workspace: workspace)
+        }
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteSheet(
                 workspace: workspace,
                 showSettingsSheet: $showSettingsSheet,
-                showBastionSheet: $showBastionSheet
+                showBastionSheet: $showBastionSheet,
+                showWorkspacePresetsSheet: $showWorkspacePresetsSheet
             )
         }
         .onChange(of: workspace.activeSession.shouldOpenAISettings) { _, open in
@@ -272,16 +294,42 @@ private struct WorkspaceRootView: View {
                 }
             }
 
-            Button {
-                workspace.newTab()
+            Menu {
+                Button {
+                    workspace.newTab()
+                } label: {
+                    Label("新建终端标签页", systemImage: "plus.square")
+                }
+
+                Button {
+                    showWorkspacePresetsSheet = true
+                } label: {
+                    Label("保存 / 管理工作区预设…", systemImage: "square.stack.3d.up")
+                }
+
+                if !workspace.launchPresets.isEmpty {
+                    Divider()
+                    Section("最近的工作区预设") {
+                        ForEach(workspace.launchPresets.prefix(5)) { preset in
+                            Button {
+                                workspace.launch(preset)
+                            } label: {
+                                Label(preset.name, systemImage: "rectangle.split.2x1")
+                            }
+                            .disabled(!workspace.canLaunch(preset))
+                            .help(workspace.canLaunch(preset) ? "新建标签并恢复布局" : "此预设引用的堡垒机配置已删除")
+                        }
+                    }
+                }
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .padding(5)
             }
-            .buttonStyle(.plain)
-            .help("新建标签页 (⌘T)")
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("新建标签页或打开工作区预设")
 
             Spacer()
 
@@ -429,8 +477,22 @@ private struct WorkspaceRootView: View {
                 .help("切换 Block 模式 / 纯直通模式 (⌘\\)")
 
                 Menu {
-                    Section("终端配色主题") {
-                        ForEach(TerminalTheme.builtInThemes) { theme in
+                    Section("深色主题") {
+                        ForEach(TerminalTheme.darkThemes) { theme in
+                            Button {
+                                workspace.aiSettings.selectedThemeID = theme.id
+                            } label: {
+                                if workspace.aiSettings.selectedThemeID == theme.id {
+                                    Label(theme.name, systemImage: "checkmark")
+                                } else {
+                                    Text(theme.name)
+                                }
+                            }
+                        }
+                    }
+
+                    Section("浅色主题") {
+                        ForEach(TerminalTheme.lightThemes) { theme in
                             Button {
                                 workspace.aiSettings.selectedThemeID = theme.id
                             } label: {
@@ -626,6 +688,132 @@ private struct WorkspaceRootView: View {
             }
             .padding(12)
         }
+    }
+}
+
+private struct WorkspacePresetsSheet: View {
+    @Bindable var workspace: WorkspaceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var nameDraft = ""
+    @State private var notice: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("工作区预设", systemImage: "square.stack.3d.up")
+                .font(.title3.weight(.semibold))
+
+            Text("保存当前标签的分屏布局、工作目录、终端模式和堡垒机配置引用；不会保存命令输出或密码。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                TextField("预设名称，例如：生产排查", text: $nameDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(savePreset)
+                Button("保存当前标签") {
+                    savePreset()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            if workspace.launchPresets.isEmpty {
+                ContentUnavailableView(
+                    "还没有工作区预设",
+                    systemImage: "rectangle.split.2x1",
+                    description: Text("保存当前标签后，可从加号菜单或命令面板快速恢复。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(workspace.launchPresets) { preset in
+                            presetRow(preset)
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Text("SSH 凭据仍由 macOS Keychain 管理。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button("完成") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 520, height: 480)
+        .onAppear {
+            if nameDraft.isEmpty {
+                nameDraft = workspace.activeTab.customTitle
+                    ?? "工作区 \(workspace.launchPresets.count + 1)"
+            }
+        }
+    }
+
+    private func savePreset() {
+        guard let preset = workspace.saveActiveTabAsLaunchPreset(name: nameDraft) else {
+            notice = "请输入预设名称。"
+            return
+        }
+        nameDraft = preset.name
+        notice = "已保存“\(preset.name)”；同名预设会被更新。"
+    }
+
+    @ViewBuilder
+    private func presetRow(_ preset: WorkspaceLaunchPreset) -> some View {
+        let canLaunch = workspace.canLaunch(preset)
+        HStack(spacing: 10) {
+            Image(systemName: "rectangle.split.2x1")
+                .font(.system(size: 14))
+                .foregroundStyle(canLaunch ? Color.accentColor : Color.orange)
+                .frame(width: 22)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(preset.name)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                Text("\(preset.root.paneCount) 个窗格 · \(preset.root.bastionProfileIDs.count) 个 SSH · \(preset.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                if !canLaunch {
+                    Text("引用的堡垒机配置已删除，请重新保存此预设。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            Button("打开") {
+                guard workspace.launch(preset) else { return }
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(!canLaunch)
+
+            Button(role: .destructive) {
+                workspace.deleteLaunchPreset(preset.id)
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help("删除工作区预设")
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -1023,18 +1211,35 @@ private struct BastionSmartBanner: View {
 private struct RawScreenAIOverlay: View {
     @Bindable var session: TerminalSessionController
     @FocusState private var isPromptFocused: Bool
+    @State private var copiedConversationRecently = false
+
+    private var activeTheme: TerminalTheme { session.settings.activeTheme }
+    private var themeSurface: Color { color(from: activeTheme.surface) }
+    private var themeBackground: Color { color(from: activeTheme.background) }
+    private var themeForeground: Color { color(from: activeTheme.foreground) }
+    private var themeAccent: Color { color(from: activeTheme.accent) }
+    private var themeMutedForeground: Color { themeForeground.opacity(0.72) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
-                    .foregroundStyle(.blue)
-                Text("远程 / 堡垒机 AI 多轮助手 · \(session.settings.modelName)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(themeAccent)
+                Text("远程 AI")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(themeAccent)
+
+                Text(session.settings.modelName)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(themeMutedForeground)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(themeBackground.opacity(0.72), in: Capsule())
 
                 if session.lastRedactionCount > 0 {
-                    Text("已脱敏 \(session.lastRedactionCount) 处")
+                    Label("已脱敏 \(session.lastRedactionCount) 处", systemImage: "lock.shield")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
@@ -1042,6 +1247,23 @@ private struct RawScreenAIOverlay: View {
                 Spacer()
 
                 if !session.rawConversation.isEmpty {
+                    Button {
+                        copyToPasteboard(formattedConversation)
+                        copiedConversationRecently = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                            copiedConversationRecently = false
+                        }
+                    } label: {
+                        Label(
+                            copiedConversationRecently ? "已复制" : "复制对话",
+                            systemImage: copiedConversationRecently ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.system(size: 10.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("复制当前 AI 对话")
+
                     Button {
                         session.clearRawConversation()
                     } label: {
@@ -1056,7 +1278,7 @@ private struct RawScreenAIOverlay: View {
                     session.isRawCommandOverlayOpen = false
                 } label: {
                     Image(systemName: "xmark")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(themeMutedForeground)
                 }
                 .buttonStyle(.plain)
             }
@@ -1064,70 +1286,123 @@ private struct RawScreenAIOverlay: View {
             if !session.rawConversation.isEmpty {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
+                        LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(session.rawConversation) { turn in
                                 if turn.role == "user" {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Text("你:")
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(.blue)
-                                        Text(turn.text)
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .textSelection(.enabled)
+                                    HStack {
+                                        Spacer(minLength: 32)
+                                        VStack(alignment: .trailing, spacing: 4) {
+                                            Text("你")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(themeMutedForeground)
+                                            Text(turn.text)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(themeForeground)
+                                                .multilineTextAlignment(.leading)
+                                                .textSelection(.enabled)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 8)
+                                                .background(userMessageSurface, in: RoundedRectangle(cornerRadius: 10))
+                                        }
+                                        .frame(maxWidth: 640, alignment: .trailing)
                                     }
-                                    .padding(.horizontal, 6)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .id(turn.id)
                                 } else {
                                     let replyText = turn.text
                                     let cmd = session.extractSuggestedCommand(from: replyText)
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text(replyText.isEmpty
-                                             ? "正在等待 \(session.settings.modelName) 响应…"
-                                             : replyText)
-                                            .font(.system(size: 12.5, design: .monospaced))
-                                            .foregroundStyle(replyText.isEmpty ? .secondary : .primary)
-                                            .padding(9)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-                                            .textSelection(.enabled)
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(themeAccent)
+                                            Text("AI 回复")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(themeMutedForeground)
+                                        }
+
+                                        Group {
+                                            if replyText.isEmpty {
+                                                HStack(spacing: 7) {
+                                                    ProgressView().controlSize(.mini)
+                                                    Text("正在等待 \(session.settings.modelName) 响应…")
+                                                        .font(.system(size: 12.5))
+                                                        .foregroundStyle(themeMutedForeground)
+                                                    Spacer(minLength: 0)
+                                                }
+                                            } else {
+                                                Text(markdownReply(replyText))
+                                                    .font(.system(size: 13))
+                                                    .lineSpacing(3)
+                                                    .foregroundStyle(themeForeground)
+                                                    .textSelection(.enabled)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        }
+                                        .padding(12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(assistantResponseSurface, in: RoundedRectangle(cornerRadius: 10))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .stroke(themeForeground.opacity(activeTheme.isDark ? 0.14 : 0.10), lineWidth: 0.8)
+                                        )
 
                                         if !replyText.isEmpty && !replyText.hasPrefix("思考中…") {
-                                            HStack(spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 8) {
                                                 if let cmd {
-                                                    Text("$ \(cmd)")
-                                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                                        .foregroundStyle(.green)
-                                                        .lineLimit(1)
+                                                    VStack(alignment: .leading, spacing: 8) {
+                                                        HStack(spacing: 6) {
+                                                            Image(systemName: "terminal")
+                                                                .font(.system(size: 10, weight: .semibold))
+                                                            Text("建议命令")
+                                                                .font(.system(size: 10, weight: .semibold))
+                                                            Spacer()
+                                                        }
+                                                        .foregroundStyle(themeMutedForeground)
 
-                                                    Spacer()
+                                                        Text(cmd)
+                                                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                                            .foregroundStyle(activeTheme.isDark ? Color.green : Color(red: 0.06, green: 0.43, blue: 0.20))
+                                                            .textSelection(.enabled)
+                                                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                                                    Button("填入终端") {
-                                                        session.typeRawGeneratedCommand(command: cmd, execute: false)
-                                                    }
-                                                    .buttonStyle(.bordered)
-                                                    .controlSize(.mini)
+                                                        HStack(spacing: 8) {
+                                                            Button("复制命令") {
+                                                                copyToPasteboard(cmd)
+                                                            }
+                                                            .buttonStyle(.bordered)
+                                                            .controlSize(.mini)
 
-                                                    Button("直接执行") {
-                                                        if confirmRiskyCommandIfNeeded(cmd) {
-                                                            session.typeRawGeneratedCommand(command: cmd, execute: true)
+                                                            Button("填入终端") {
+                                                                session.typeRawGeneratedCommand(command: cmd, execute: false)
+                                                            }
+                                                            .buttonStyle(.bordered)
+                                                            .controlSize(.mini)
+
+                                                            Button("直接执行") {
+                                                                if let approved = approvedAICommandIfNeeded(cmd, canNormalizeReadOnlyCommand: false) {
+                                                                    session.typeRawGeneratedCommand(command: approved, execute: true)
+                                                                }
+                                                            }
+                                                            .buttonStyle(.borderedProminent)
+                                                            .controlSize(.mini)
+
+                                                            Spacer()
+                                                            copyReplyButton(replyText)
                                                         }
                                                     }
-                                                    .buttonStyle(.borderedProminent)
-                                                    .controlSize(.mini)
+                                                    .padding(10)
+                                                    .background(commandSurface, in: RoundedRectangle(cornerRadius: 8))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 8)
+                                                            .stroke(themeForeground.opacity(activeTheme.isDark ? 0.12 : 0.10), lineWidth: 0.8)
+                                                    )
                                                 } else {
-                                                    Spacer()
+                                                    HStack {
+                                                        Spacer()
+                                                        copyReplyButton(replyText)
+                                                    }
                                                 }
-
-                                                Button {
-                                                    NSPasteboard.general.clearContents()
-                                                    NSPasteboard.general.setString(replyText, forType: .string)
-                                                } label: {
-                                                    Image(systemName: "doc.on.doc")
-                                                        .font(.caption2)
-                                                }
-                                                .buttonStyle(.bordered)
-                                                .controlSize(.mini)
-                                                .help("复制此回复")
                                             }
                                         }
                                     }
@@ -1158,7 +1433,9 @@ private struct RawScreenAIOverlay: View {
                         .font(.system(size: 10.5))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .foregroundStyle(themeForeground)
+                        .background(themeBackground, in: Capsule())
+                        .overlay(Capsule().stroke(themeForeground.opacity(0.2), lineWidth: 0.8))
                         .buttonStyle(.plain)
                     }
                 }
@@ -1182,7 +1459,11 @@ private struct RawScreenAIOverlay: View {
                 .font(.system(size: 13))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
-                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 7))
+                .background(themeBackground, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(themeForeground.opacity(0.2), lineWidth: 0.8)
+                )
                 .focused($isPromptFocused)
                 .onSubmit {
                     session.generateRawScreenCommand()
@@ -1206,10 +1487,10 @@ private struct RawScreenAIOverlay: View {
             }
         }
         .padding(14)
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(themeSurface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.blue.opacity(0.4), lineWidth: 1)
+                .stroke(themeAccent.opacity(0.5), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
         .onAppear {
@@ -1219,6 +1500,56 @@ private struct RawScreenAIOverlay: View {
             session.isRawCommandOverlayOpen = false
             return .handled
         }
+    }
+
+    private func color(from rgba: TerminalColor.RGBA) -> Color {
+        Color(red: rgba.r, green: rgba.g, blue: rgba.b, opacity: rgba.a)
+    }
+
+    private var userMessageSurface: Color {
+        themeAccent.opacity(activeTheme.isDark ? 0.19 : 0.10)
+    }
+
+    private var assistantResponseSurface: Color {
+        activeTheme.isDark
+            ? Color(red: 0.09, green: 0.105, blue: 0.14)
+            : Color(red: 0.99, green: 0.99, blue: 1.0)
+    }
+
+    private var commandSurface: Color {
+        activeTheme.isDark
+            ? Color(red: 0.055, green: 0.07, blue: 0.09)
+            : Color(red: 0.955, green: 0.965, blue: 0.98)
+    }
+
+    private var formattedConversation: String {
+        session.rawConversation.map { turn in
+            let speaker = turn.role == "user" ? "你" : "AI"
+            return "## \(speaker)\n\(turn.text)"
+        }
+        .joined(separator: "\n\n")
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func markdownReply(_ text: String) -> AttributedString {
+        guard !session.isGeneratingRawAI else { return AttributedString(text) }
+        return (try? AttributedString(markdown: text)) ?? AttributedString(text)
+    }
+
+    private func copyReplyButton(_ replyText: String) -> some View {
+        Button {
+            copyToPasteboard(replyText)
+        } label: {
+            Label("复制回复", systemImage: "doc.on.doc")
+                .font(.system(size: 10.5, weight: .medium))
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .help("复制此回复")
     }
 }
 
@@ -1317,25 +1648,13 @@ private struct AISettingsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("NeuralTerm 设置")
+            Text("Termora 设置")
                 .font(.title3.weight(.semibold))
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(AIPreset.allCases) { preset in
-                        Button(preset.rawValue) {
-                            settings.applyPreset(preset)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-            }
-
             Form {
-                Section("外观与配色主题") {
+                Section("深色主题") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
-                        ForEach(TerminalTheme.builtInThemes) { theme in
+                        ForEach(TerminalTheme.darkThemes) { theme in
                             ThemeSwatchCard(
                                 theme: theme,
                                 isSelected: settings.selectedThemeID == theme.id,
@@ -1346,7 +1665,24 @@ private struct AISettingsSheet: View {
                         }
                     }
                     .padding(.vertical, 4)
+                }
 
+                Section("浅色主题") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                        ForEach(TerminalTheme.lightThemes) { theme in
+                            ThemeSwatchCard(
+                                theme: theme,
+                                isSelected: settings.selectedThemeID == theme.id,
+                                onSelect: {
+                                    settings.selectedThemeID = theme.id
+                                }
+                            )
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("外观") {
                     HStack {
                         Text("窗口背景不透明度")
                         Slider(value: $settings.windowOpacity, in: 0.65...1.0, step: 0.02)
@@ -1372,8 +1708,57 @@ private struct AISettingsSheet: View {
                 }
 
                 Section("AI 模型接口") {
+                    HStack(spacing: 8) {
+                        Picker("连接配置", selection: Binding(
+                            get: { settings.activeProfileID },
+                            set: { settings.selectProfile($0) }
+                        )) {
+                            ForEach(settings.providerProfiles) { profile in
+                                Text(profile.name.isEmpty ? "未命名配置" : profile.name)
+                                    .tag(profile.id)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        Button {
+                            settings.createProfile()
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .help("新增独立 AI 连接配置")
+
+                        Button(role: .destructive) {
+                            settings.deleteActiveProfile()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .disabled(settings.providerProfiles.count <= 1)
+                        .help("删除当前配置及其钥匙串 API Key")
+                    }
+
+                    TextField("配置名称", text: $settings.activeProfileName)
                     TextField("Base URL", text: $settings.baseURLString)
                     SecureField("API Key (存入 macOS Keychain，本地 Ollama 可留空)", text: $settings.apiKey)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("切换或添加服务商配置")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(AIPreset.allCases) { preset in
+                                    Button(preset.rawValue) {
+                                        settings.applyPreset(preset)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        Text("每份配置独立保存模型、地址和 Key；Key 仅存于 macOS 钥匙串。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
 
                     HStack(spacing: 8) {
                         Picker("选择模型", selection: $settings.modelName) {

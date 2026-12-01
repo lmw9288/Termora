@@ -17,10 +17,10 @@ struct BastionAndVTEnhancementTests {
     @Test("BastionPromptDetector identifies MFA, Password, Opt> menu, and disconnects")
     func promptDetection() {
         #expect(BastionPromptDetector.detect(in: "Please input [MFA auth]: ") == .mfa)
-        #expect(BastionPromptDetector.detect(in: "admin@jump.corp's password:") == .password)
+        #expect(BastionPromptDetector.detect(in: "admin@jump.example.com's password:") == .password)
         #expect(BastionPromptDetector.detect(in: "Enter passphrase for key '/Users/testuser/.ssh/id_ed25519':") == .password)
         #expect(BastionPromptDetector.detect(in: "Page: 1/3\nOpt> ") == .jumpServerMenu)
-        #expect(BastionPromptDetector.detect(in: "Connection to jump.corp closed.") == .disconnected)
+        #expect(BastionPromptDetector.detect(in: "Connection to jump.example.com closed.") == .disconnected)
     }
 
     @Test("BastionProfile omits -i flag when identityFilePath is empty to use local default SSH keys")
@@ -34,10 +34,10 @@ struct BastionAndVTEnhancementTests {
             host: "db-gateway",
             username: "ops",
             proxyJump: "bastion-a",
-            localForward: "15432:10.0.1.5:5432 16379:10.0.1.6:6379"
+            localForward: "15432:192.0.2.5:5432 16379:198.51.100.6:6379"
         )
         #expect(tunnel.sshCommandLine.contains("-J bastion-a"))
-        #expect(tunnel.sshCommandLine.contains("-L 15432:10.0.1.5:5432 -L 16379:10.0.1.6:6379"))
+        #expect(tunnel.sshCommandLine.contains("-L 15432:192.0.2.5:5432 -L 16379:198.51.100.6:6379"))
     }
 
     @Test("InteractiveCommandClassifier catches ssh, tmux, kubectl exec, and ignores ls")

@@ -48,8 +48,24 @@ public struct TerminalTheme: Identifiable, Equatable, Hashable, Codable, Sendabl
         .oneDark,
         .nord,
         .gruvboxDark,
-        .solarizedLight
+        .solarizedDark,
+        .rosePine,
+        .everforestDark,
+        .monokaiPro,
+        .solarizedLight,
+        .catppuccinLatte,
+        .rosePineDawn,
+        .gruvboxLight,
+        .nordLight
     ]
+
+    public static var darkThemes: [TerminalTheme] {
+        builtInThemes.filter(\.isDark)
+    }
+
+    public static var lightThemes: [TerminalTheme] {
+        builtInThemes.filter { !$0.isDark }
+    }
 
     public static let githubDark = TerminalTheme(
         id: "github-dark",
@@ -192,6 +208,150 @@ public struct TerminalTheme: Identifiable, Equatable, Hashable, Codable, Sendabl
             .init(hex: 0x268BD2), .init(hex: 0xD33682), .init(hex: 0x2AA198), .init(hex: 0xEEE8D5),
             .init(hex: 0x002B36), .init(hex: 0xCB4B16), .init(hex: 0x586E75), .init(hex: 0x657B83),
             .init(hex: 0x839496), .init(hex: 0x6C71C4), .init(hex: 0x93A1A1), .init(hex: 0xFDF6E3)
+        ]
+    )
+
+    public static let solarizedDark = TerminalTheme(
+        id: "solarized-dark",
+        name: "Solarized Dark",
+        isDark: true,
+        background: .init(hex: 0x002B36),
+        surface: .init(hex: 0x073642),
+        foreground: .init(hex: 0x839496),
+        cursor: .init(hex: 0x268BD2),
+        accent: .init(hex: 0x268BD2),
+        selection: .init(hex: 0x586E75, alpha: 0.45),
+        ansi16: [
+            .init(hex: 0x073642), .init(hex: 0xDC322F), .init(hex: 0x859900), .init(hex: 0xB58900),
+            .init(hex: 0x268BD2), .init(hex: 0xD33682), .init(hex: 0x2AA198), .init(hex: 0x93A1A1),
+            .init(hex: 0x586E75), .init(hex: 0xCB4B16), .init(hex: 0x859900), .init(hex: 0xB58900),
+            .init(hex: 0x268BD2), .init(hex: 0x6C71C4), .init(hex: 0x2AA198), .init(hex: 0xFDF6E3)
+        ]
+    )
+
+    public static let rosePine = TerminalTheme(
+        id: "rose-pine",
+        name: "Rosé Pine",
+        isDark: true,
+        background: .init(hex: 0x191724),
+        surface: .init(hex: 0x1F1D2E),
+        foreground: .init(hex: 0xE0DEF4),
+        cursor: .init(hex: 0xE0DEF4),
+        accent: .init(hex: 0xC4A7E7),
+        selection: .init(hex: 0x403D52, alpha: 0.62),
+        ansi16: [
+            .init(hex: 0x26233A), .init(hex: 0xEB6F92), .init(hex: 0x31748F), .init(hex: 0xF6C177),
+            .init(hex: 0x9CCFD8), .init(hex: 0xC4A7E7), .init(hex: 0xEBBCBA), .init(hex: 0xE0DEF4),
+            .init(hex: 0x6E6A86), .init(hex: 0xEB6F92), .init(hex: 0x31748F), .init(hex: 0xF6C177),
+            .init(hex: 0x9CCFD8), .init(hex: 0xC4A7E7), .init(hex: 0xEBBCBA), .init(hex: 0xE0DEF4)
+        ]
+    )
+
+    public static let everforestDark = TerminalTheme(
+        id: "everforest-dark",
+        name: "Everforest Dark",
+        isDark: true,
+        background: .init(hex: 0x2D353B),
+        surface: .init(hex: 0x343F44),
+        foreground: .init(hex: 0xD3C6AA),
+        cursor: .init(hex: 0xA7C080),
+        accent: .init(hex: 0xA7C080),
+        selection: .init(hex: 0x543A48, alpha: 0.62),
+        ansi16: [
+            .init(hex: 0x343F44), .init(hex: 0xE67E80), .init(hex: 0xA7C080), .init(hex: 0xDBBC7F),
+            .init(hex: 0x7FBBB3), .init(hex: 0xD699B6), .init(hex: 0x83C092), .init(hex: 0xD3C6AA),
+            .init(hex: 0x7A8478), .init(hex: 0xE67E80), .init(hex: 0xA7C080), .init(hex: 0xDBBC7F),
+            .init(hex: 0x7FBBB3), .init(hex: 0xD699B6), .init(hex: 0x83C092), .init(hex: 0xFDF6E3)
+        ]
+    )
+
+    public static let monokaiPro = TerminalTheme(
+        id: "monokai-pro",
+        name: "Monokai Pro",
+        isDark: true,
+        background: .init(hex: 0x2D2A2E),
+        surface: .init(hex: 0x403E41),
+        foreground: .init(hex: 0xFCFCFA),
+        cursor: .init(hex: 0xFFD866),
+        accent: .init(hex: 0xFFD866),
+        selection: .init(hex: 0x5B595C, alpha: 0.62),
+        ansi16: [
+            .init(hex: 0x403E41), .init(hex: 0xFF6188), .init(hex: 0xA9DC76), .init(hex: 0xFFD866),
+            .init(hex: 0x78DCE8), .init(hex: 0xAB9DF2), .init(hex: 0x78DCE8), .init(hex: 0xFCFCFA),
+            .init(hex: 0x727072), .init(hex: 0xFF6188), .init(hex: 0xA9DC76), .init(hex: 0xFFD866),
+            .init(hex: 0x78DCE8), .init(hex: 0xAB9DF2), .init(hex: 0x78DCE8), .init(hex: 0xFFFFFF)
+        ]
+    )
+
+    public static let catppuccinLatte = TerminalTheme(
+        id: "catppuccin-latte",
+        name: "Catppuccin Latte",
+        isDark: false,
+        background: .init(hex: 0xEFF1F5),
+        surface: .init(hex: 0xE6E9EF),
+        foreground: .init(hex: 0x4C4F69),
+        cursor: .init(hex: 0x1E66F5),
+        accent: .init(hex: 0x1E66F5),
+        selection: .init(hex: 0xBCC0CC, alpha: 0.48),
+        ansi16: [
+            .init(hex: 0x5C5F77), .init(hex: 0xD20F39), .init(hex: 0x40A02B), .init(hex: 0xDF8E1D),
+            .init(hex: 0x1E66F5), .init(hex: 0xEA76CB), .init(hex: 0x179299), .init(hex: 0xACB0BE),
+            .init(hex: 0x6C6F85), .init(hex: 0xD20F39), .init(hex: 0x40A02B), .init(hex: 0xDF8E1D),
+            .init(hex: 0x1E66F5), .init(hex: 0xEA76CB), .init(hex: 0x179299), .init(hex: 0x4C4F69)
+        ]
+    )
+
+    public static let rosePineDawn = TerminalTheme(
+        id: "rose-pine-dawn",
+        name: "Rosé Pine Dawn",
+        isDark: false,
+        background: .init(hex: 0xFAF4ED),
+        surface: .init(hex: 0xF2E9E1),
+        foreground: .init(hex: 0x575279),
+        cursor: .init(hex: 0x907AA9),
+        accent: .init(hex: 0x907AA9),
+        selection: .init(hex: 0xCECACD, alpha: 0.5),
+        ansi16: [
+            .init(hex: 0x575279), .init(hex: 0xB4637A), .init(hex: 0x286983), .init(hex: 0xEA9D34),
+            .init(hex: 0x56949F), .init(hex: 0x907AA9), .init(hex: 0xD7827E), .init(hex: 0xF2E9E1),
+            .init(hex: 0x797593), .init(hex: 0xB4637A), .init(hex: 0x286983), .init(hex: 0xEA9D34),
+            .init(hex: 0x56949F), .init(hex: 0x907AA9), .init(hex: 0xD7827E), .init(hex: 0x575279)
+        ]
+    )
+
+    public static let gruvboxLight = TerminalTheme(
+        id: "gruvbox-light",
+        name: "Gruvbox Light",
+        isDark: false,
+        background: .init(hex: 0xFBF1C7),
+        surface: .init(hex: 0xF2E5BC),
+        foreground: .init(hex: 0x3C3836),
+        cursor: .init(hex: 0x076678),
+        accent: .init(hex: 0x076678),
+        selection: .init(hex: 0xD5C4A1, alpha: 0.55),
+        ansi16: [
+            .init(hex: 0x3C3836), .init(hex: 0xCC241D), .init(hex: 0x98971A), .init(hex: 0xD79921),
+            .init(hex: 0x458588), .init(hex: 0xB16286), .init(hex: 0x689D6A), .init(hex: 0x7C6F64),
+            .init(hex: 0x928374), .init(hex: 0x9D0006), .init(hex: 0x79740E), .init(hex: 0xB57614),
+            .init(hex: 0x076678), .init(hex: 0x8F3F71), .init(hex: 0x427B58), .init(hex: 0xFBF1C7)
+        ]
+    )
+
+    public static let nordLight = TerminalTheme(
+        id: "nord-light",
+        name: "Nord Light",
+        isDark: false,
+        background: .init(hex: 0xECEFF4),
+        surface: .init(hex: 0xE5E9F0),
+        foreground: .init(hex: 0x2E3440),
+        cursor: .init(hex: 0x5E81AC),
+        accent: .init(hex: 0x5E81AC),
+        selection: .init(hex: 0xD8DEE9, alpha: 0.72),
+        ansi16: [
+            .init(hex: 0x3B4252), .init(hex: 0xBF616A), .init(hex: 0xA3BE8C), .init(hex: 0xEBCB8B),
+            .init(hex: 0x5E81AC), .init(hex: 0xB48EAD), .init(hex: 0x88C0D0), .init(hex: 0x2E3440),
+            .init(hex: 0x4C566A), .init(hex: 0xBF616A), .init(hex: 0x8FBCBB), .init(hex: 0xD08770),
+            .init(hex: 0x81A1C1), .init(hex: 0xB48EAD), .init(hex: 0x8FBCBB), .init(hex: 0xECEFF4)
         ]
     )
 }

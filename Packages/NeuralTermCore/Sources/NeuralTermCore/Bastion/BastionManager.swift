@@ -12,7 +12,7 @@ public struct BastionProfile: Identifiable, Codable, Equatable, Sendable {
     public var keepAliveSeconds: Int
     /// Optional SSH ProxyJump (-J) host spec.
     public var proxyJump: String
-    /// Optional SSH Local Port Forwarding (-L) specs (space/comma separated, e.g. `15432:10.0.1.5:5432`).
+    /// Optional SSH Local Port Forwarding (-L) specs (space/comma separated, e.g. `15432:192.0.2.5:5432`).
     public var localForward: String
 
     public init(

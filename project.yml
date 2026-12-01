@@ -15,6 +15,10 @@ targets:
     platform: macOS
     sources:
       - path: NeuralTermApp
+      - path: NeuralTermApp/Resources/agent-runner.mjs
+        buildPhase: resources
+      - path: NeuralTermApp/Resources/THIRD_PARTY_NOTICES.txt
+        buildPhase: resources
     dependencies:
       - package: NeuralTermCore
         product: NeuralTermCore
@@ -22,10 +26,10 @@ targets:
       base:
         SWIFT_VERSION: "6.0"
         PRODUCT_BUNDLE_IDENTIFIER: com.neuralterm.app
-        PRODUCT_NAME: NeuralTerm
+        PRODUCT_NAME: Termora
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: NeuralTerm
+        INFOPLIST_KEY_CFBundleDisplayName: Termora
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"

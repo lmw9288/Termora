@@ -1,0 +1,20 @@
+{
+  "name": "termora-agent-runtime",
+  "version": "1.0.0",
+  "description": "Private Node.js sidecar bundled with the Termora macOS app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run bundle && npm run notices",
+    "bundle": "esbuild agent-runner.mjs --bundle --platform=node --format=esm --target=node22 --outfile=../NeuralTermApp/Resources/agent-runner.mjs",
+    "notices": "node scripts/generate-third-party-notices.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@openai/agents": "0.22.0",
+    "esbuild": "0.28.2",
+    "zod": "4.6.7"
+  }
+}

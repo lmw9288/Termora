@@ -138,7 +138,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
     ) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let envLabel = isRemoteScreen ? "remote SSH / Bastion interactive terminal" : "macOS local zsh terminal"
         let system = """
-        You are NeuralTerm's AI terminal assistant inside a \(envLabel).
+        You are Termora's AI terminal assistant inside a \(envLabel).
         - Respond concisely in Chinese (or match the user's language).
         - When suggesting an executable shell command, briefly explain what it does and place ONE executable command inside a ```zsh (or ```sh) code block.
         - You have access to multi-turn conversation history and recent terminal/screen snapshots attached to user turns; continue naturally across turns.
@@ -147,14 +147,17 @@ public struct OpenAICompatibleProvider: LLMProvider {
         var messages: [(role: String, content: String)] = [("system", system)]
         let gitLine = context.gitStatus.map { "Git: \($0.branch)\($0.isDirty ? " (dirty)" : "")" } ?? "Git: none"
         let recentSummary = formatRecentBlocks(context.recentBlocks)
+        let latestUserTurnIndex = turns.lastIndex(where: {
+            $0.role == "user" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
 
         for (idx, turn) in turns.enumerated() {
             let trimmed = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             if turn.role == "user" {
                 var content = ""
-                if idx == 0 {
-                    content += "Context: CWD=\(context.currentDirectory), \(gitLine)\n"
+                if let latestUserTurnIndex, idx == latestUserTurnIndex {
+                    content += "Current terminal context: CWD=\(context.currentDirectory), \(gitLine)\n"
                     if !recentSummary.isEmpty && recentSummary != "(none)" {
                         content += "Recent commands:\n\(recentSummary)\n"
                     }
@@ -195,7 +198,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
         context: TerminalAIContext
     ) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let system = """
-        You are NeuralTerm's macOS zsh AI Agent.
+        You are Termora's macOS zsh AI Agent.
         Help the user achieve their terminal goal concisely in Chinese (or match user's language):
         - If a shell command should be run (to inspect or solve the task), briefly state what it does in 1 short sentence and put ONE executable zsh command inside a ```zsh code block.
         - If previous step observations already answer the goal completely, summarize the findings clearly without proposing unnecessary commands.
@@ -240,7 +243,7 @@ public struct OpenAICompatibleProvider: LLMProvider {
         context: TerminalAIContext
     ) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let system = """
-        You are NeuralTerm's terminal error diagnostician on macOS (zsh).
+        You are Termora's terminal error diagnostician on macOS (zsh).
         Be concise and practical:
         1. Explain why the command failed in 1-2 sentences.
         2. Provide the exact fixed zsh command in a ```zsh code block if applicable.
