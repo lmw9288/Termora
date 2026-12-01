@@ -52,11 +52,34 @@ public struct ANSILineBuffer: Sendable {
         flushText()
     }
 
-    public func allSegments(maxLines: Int = 600) -> [[ANSISegment]] {
-        if lines.count <= maxLines {
-            return trimTrailingBlankLines(lines)
+    public func allSegments(maxLines: Int = 600, maxCharacters: Int? = nil) -> [[ANSISegment]] {
+        let visibleLines = lines.suffix(maxLines)
+        guard let maxCharacters else {
+            return trimTrailingBlankLines(Array(visibleLines))
         }
-        return trimTrailingBlankLines(Array(lines.suffix(maxLines)))
+
+        var remaining = max(0, maxCharacters)
+        var result: [[ANSISegment]] = []
+        for line in visibleLines {
+            var visibleSegments: [ANSISegment] = []
+            for segment in line {
+                guard remaining > 0 else { break }
+                let characterCount = segment.text.count
+                if characterCount <= remaining {
+                    visibleSegments.append(segment)
+                    remaining -= characterCount
+                } else {
+                    var clipped = segment
+                    clipped.text = String(segment.text.prefix(remaining))
+                    visibleSegments.append(clipped)
+                    remaining = 0
+                    break
+                }
+            }
+            result.append(visibleSegments)
+            if remaining == 0 { break }
+        }
+        return trimTrailingBlankLines(result)
     }
 
     public func plainText() -> String {

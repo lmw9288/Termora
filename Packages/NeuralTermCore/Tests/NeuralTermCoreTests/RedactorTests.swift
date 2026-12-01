@@ -8,6 +8,7 @@ struct RedactorTests {
     func redactsSecrets() {
         let redactor = SecretRedactor()
         let sample = """
+        # Deterministic, invalid fixtures for redaction tests.
         export OPENAI_API_KEY="sk-proj-TEST-fixture"
         curl -H "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig" https://api.example.com
         GITHUB_TOKEN=ghp_TEST_FIXTURE_TOKEN_123

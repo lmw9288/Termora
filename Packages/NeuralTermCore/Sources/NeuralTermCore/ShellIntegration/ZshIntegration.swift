@@ -1,6 +1,6 @@
 import Foundation
 
-/// Generates and cleans up an isolated temporary ZDOTDIR wrapper so NeuralTerm
+/// Generates and cleans up an isolated temporary ZDOTDIR wrapper so Termora
 /// can inject OSC 133 (command boundaries), OSC 633;E (exact command line),
 /// and OSC 7 (working directory) without modifying the user's ~/.zshrc.
 public struct ZshIntegration: Sendable {
@@ -29,7 +29,7 @@ public struct ZshIntegration: Sendable {
         env["NEURALTERM_ORIG_ZDOTDIR"] = origZdotdir
         env["ZDOTDIR"] = zdotdirURL.path
         env["TERM"] = env["TERM"] ?? "xterm-256color"
-        env["TERM_PROGRAM"] = "NeuralTerm"
+        env["TERM_PROGRAM"] = "Termora"
         return env
     }
 
@@ -39,7 +39,7 @@ public struct ZshIntegration: Sendable {
 
     private var zshenvScript: String {
         #"""
-        # NeuralTerm ZDOTDIR proxy: load user's .zshenv if present
+        # Termora ZDOTDIR proxy: load user's .zshenv if present
         if [[ -n "$NEURALTERM_ORIG_ZDOTDIR" && -f "$NEURALTERM_ORIG_ZDOTDIR/.zshenv" ]]; then
             source "$NEURALTERM_ORIG_ZDOTDIR/.zshenv"
         fi
@@ -77,7 +77,7 @@ public struct ZshIntegration: Sendable {
             source "$_neuralterm_orig_zdotdir/.zshrc"
         fi
 
-        # --- NeuralTerm Semantic Shell Integration (OSC 133 + OSC 633;E + OSC 7) ---
+        # --- Termora Semantic Shell Integration (OSC 133 + OSC 633;E + OSC 7) ---
         if [[ -z "${NEURALTERM_SHELL_INTEGRATION_LOADED:-}" ]]; then
             export NEURALTERM_SHELL_INTEGRATION_LOADED=1
             autoload -Uz add-zsh-hook

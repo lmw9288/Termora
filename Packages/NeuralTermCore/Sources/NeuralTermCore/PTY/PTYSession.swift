@@ -59,7 +59,7 @@ public final class PTYSession: @unchecked Sendable {
             self.integration = zshIntegration
         } else {
             env["TERM"] = env["TERM"] ?? "xterm-256color"
-            env["TERM_PROGRAM"] = "NeuralTerm"
+            env["TERM_PROGRAM"] = "Termora"
         }
 
         let envStrings = env.map { "\($0.key)=\($0.value)" }

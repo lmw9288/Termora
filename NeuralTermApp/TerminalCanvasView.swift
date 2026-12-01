@@ -569,25 +569,63 @@ final class TerminalCanvasNSView: NSView {
     }
 
     private func searchHighlightColor(absoluteRow: Int, col: Int) -> CGColor? {
-        guard !session.searchMatches.isEmpty else { return nil }
-        for (idx, match) in session.searchMatches.enumerated() where match.totalRow == absoluteRow {
-            if col >= match.col && col < match.col + match.length {
-                let isActive = (idx == session.activeSearchMatchIndex)
-                return NSColor.systemYellow.withAlphaComponent(isActive ? 0.55 : 0.25).cgColor
-            }
-        }
-        return nil
+        guard let matchIndex = searchMatchIndex(absoluteRow: absoluteRow, col: col) else { return nil }
+        let isActive = matchIndex == session.activeSearchMatchIndex
+        return NSColor.systemYellow.withAlphaComponent(isActive ? 0.55 : 0.25).cgColor
     }
 
     private func searchHighlightSIMDColor(absoluteRow: Int, col: Int) -> SIMD4<Float>? {
-        guard !session.searchMatches.isEmpty else { return nil }
-        for (idx, match) in session.searchMatches.enumerated() where match.totalRow == absoluteRow {
-            if col >= match.col && col < match.col + match.length {
-                let isActive = (idx == session.activeSearchMatchIndex)
-                return SIMD4<Float>(1.0, 0.84, 0.04, isActive ? 0.55 : 0.25)
+        guard let matchIndex = searchMatchIndex(absoluteRow: absoluteRow, col: col) else { return nil }
+        let isActive = matchIndex == session.activeSearchMatchIndex
+        return SIMD4<Float>(1.0, 0.84, 0.04, isActive ? 0.55 : 0.25)
+    }
+
+    private func searchMatchIndex(absoluteRow: Int, col: Int) -> Int? {
+        let matches = session.searchMatches
+        guard !matches.isEmpty else { return nil }
+
+        var lower = 0
+        var upper = matches.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if matches[middle].totalRow < absoluteRow {
+                lower = middle + 1
+            } else {
+                upper = middle
             }
         }
-        return nil
+        let rowStart = lower
+        guard rowStart < matches.count, matches[rowStart].totalRow == absoluteRow else { return nil }
+
+        lower = rowStart
+        upper = matches.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if matches[middle].totalRow <= absoluteRow {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        let rowEnd = lower
+
+        lower = rowStart
+        upper = rowEnd
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if matches[middle].col <= col {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+
+        let candidate = lower - 1
+        guard candidate >= rowStart,
+              col < matches[candidate].col + matches[candidate].length else {
+            return nil
+        }
+        return candidate
     }
 
     private func gridPosition(for point: NSPoint) -> GridPosition {

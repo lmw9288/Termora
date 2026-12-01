@@ -1,29 +1,72 @@
-# NeuralTerm
+# Termora
 
-macOS 原生 AI 增强终端（Swift 6 + AppKit + SwiftUI + Darwin PTY）。
+Termora is a native macOS terminal with command blocks, SSH and bastion workflows, and an optional AI assistant. It is built with Swift 6, SwiftUI, AppKit, and a Darwin PTY.
 
-## V2 特性（Warp 式交互 + Ghostty 原生质感）
+## Features
 
-- **Warp 式主视图与就地命令块（[BlockFeedView.swift](NeuralTermApp/BlockFeedView.swift)）**
-  - 移除冗余侧边栏，主视图直接以 `CommandBlock` 卡片流展示，保留 ANSI 16/256/24-bit TrueColor 输出与 `\r` 进度条行覆盖
-  - 超过 24 行的输出自动折叠，支持悬浮复制命令/输出、重跑与块内联 **AI 诊断**（失败自动高亮，一键将修复命令填入输入框）
-- **现代底部输入编辑器（[ModernInputEditorView.swift](NeuralTermApp/ModernInputEditorView.swift)）**
-  - 基于 AppKit `NSTextView`，支持鼠标点击光标定位、原生中文输入法、`Shift+Enter` 多行编辑
-  - `↑`/`↓` 浏览历史命令（自动预加载 `~/.zsh_history`），`Tab` 补全本地路径，`Ctrl+C` 中断进程
-  - 以 `#` 开头直接进入 **行内 AI 模式**（结合当前目录、Git 分支/脏状态与最近 Block 上下文生成命令，自动密钥脱敏）
-- **多标签与分屏 + 极简毛玻璃窗口（[WorkspaceManager.swift](NeuralTermApp/WorkspaceManager.swift) / [NeuralTermApp.swift](NeuralTermApp/NeuralTermApp.swift)）**
-  - `⌘T` 新建标签页、`⌘D` 左右分屏、`⌘⇧D` 上下分屏、`⌘]` 切换焦点窗格、`⌘W` 关闭窗格/标签
-  - `⌘\` 一键在 **Block 模式** 与 **经典直通终端模式** 间切换；运行 `vim` / `htop` 等全屏 TUI 时自动进入备用屏直通渲染
-- **核心引擎（`Packages/NeuralTermCore`）**
-  - `CNeuralPTY` / `PTYSession`、`ZshIntegration`（`ZDOTDIR` 代理注入 `OSC 133` + `OSC 633;E` + `OSC 7`）、`TerminalEmulator`、`SecretRedactor`、`KeychainStore`、`OpenAICompatibleProvider`
+- **Command feed and terminal modes** — view commands and output as searchable, copyable blocks; switch to a direct terminal view for interactive full-screen programs.
+- **Tabs, splits, and workspace presets** — create tabs and split panes, then save a layout, working directories, terminal modes, and bastion-profile references for later.
+- **SSH and bastion profiles** — import hosts from `~/.ssh/config`, use the local SSH agent or key files, and configure ProxyJump, port forwarding, passwords, and TOTP.
+- **AI connections** — connect to OpenAI-compatible services, including Ollama, OpenAI, DeepSeek, OpenRouter, and custom endpoints. Each connection keeps its own model, endpoint, and Keychain API key.
+- **Terminal agent** — the bundled OpenAI Agents SDK runtime can inspect redacted terminal context and propose commands. Command execution remains subject to Termora's read-only policy and user approval.
+- **Command palette and snippets** — search commands, recent history, and reusable parameterized snippets.
+- **Themes and appearance** — choose separate light and dark terminal themes, adjust font size and window opacity.
+- **Local diagnostics** — rotating logs are written to `~/Library/Logs/Termora/termora.log`; log events omit prompts, commands, terminal output, URLs, and credentials.
 
-## 构建与测试
+## Requirements
+
+- macOS 14 or later
+- Xcode 16 or later with Swift 6
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen) to generate the Xcode project
+- Node.js 22 or later to use the terminal agent (Node.js is not bundled)
+
+## Build
 
 ```bash
-# 运行核心单元测试与 PTY 端到端测试
-swift test --disable-sandbox --package-path Packages/NeuralTermCore
-
-# 重新生成 Xcode 工程并构建 Release 应用
 xcodegen generate
-xcodebuild -project NeuralTerm.xcodeproj -scheme NeuralTerm -configuration Release -derivedDataPath .derivedData -IDEPackageSupportDisableManifestSandbox=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_ALLOWED=YES build
+xcodebuild \
+  -project NeuralTerm.xcodeproj \
+  -scheme NeuralTerm \
+  -configuration Release \
+  -derivedDataPath .derivedData \
+  -IDEPackageSupportDisableManifestSandbox=YES \
+  CODE_SIGN_IDENTITY=- \
+  CODE_SIGNING_ALLOWED=YES \
+  build
 ```
+
+The app is produced at `.derivedData/Build/Products/Release/Termora.app`. This local build uses an ad-hoc signature. The project does not enable App Sandbox because it runs the user's shell and PTY; it is not a notarized public distribution build.
+
+## Build the Agent runtime
+
+The Agent runtime is bundled with the app. Rebuild it after changing `AgentRuntime/agent-runner.mjs` or its dependencies:
+
+```bash
+cd AgentRuntime
+npm ci
+npm run build
+```
+
+`npm run build` bundles the pinned Agent SDK dependencies, copies the runner into the app resources, and regenerates the bundled third-party notices. Termora looks for a Node.js 22+ executable in common installation locations. Set `TERMORA_NODE_PATH` if Node.js is installed elsewhere.
+
+## Run core tests
+
+```bash
+swift test --package-path Packages/NeuralTermCore
+```
+
+## Security and privacy
+
+- AI API keys, bastion passwords, and TOTP secrets are stored in macOS Keychain. Workspace presets do not contain passwords or command output.
+- Termora attempts to redact common API-key formats, bearer tokens, and private-key blocks before sending terminal context to the configured AI endpoint. Redaction is heuristic; review sensitive data before using AI features.
+- AI prompts and attached terminal context are sent to the endpoint configured for the active AI connection. Review that provider's data-handling policy.
+- Terminal commands run with the privileges of the current macOS user. Treat AI-proposed commands and SSH destinations as untrusted input and review them before execution.
+- The app's development build is not sandboxed or notarized. Use only builds and source you trust.
+
+## Third-party notices
+
+The bundled Agent runtime contains third-party packages. Their package versions and license texts are included in [`NeuralTermApp/Resources/THIRD_PARTY_NOTICES.txt`](NeuralTermApp/Resources/THIRD_PARTY_NOTICES.txt) and regenerated from `AgentRuntime/package-lock.json`.
+
+## License
+
+No license has been added for Termora's own source code. Reuse and redistribution permissions have not been specified. This does not change the licenses of third-party dependencies listed in the notices file.

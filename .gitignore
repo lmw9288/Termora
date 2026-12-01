@@ -3,6 +3,28 @@
 DerivedData/
 **/.build/
 **/.swiftpm/
+AgentRuntime/node_modules/
+
+# Generated output and local editor state
+build/
+dist/
+*.log
+*.xcuserstate
+*.xccheckout
+xcuserdata/
+
+# Local credentials and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.pfx
+*.p8
+*.key
+*.mobileprovision
+*.provisionprofile
+
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 *.xcworkspace/xcuserdata/

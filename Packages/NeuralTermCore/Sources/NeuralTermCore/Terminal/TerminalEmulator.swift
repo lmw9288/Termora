@@ -89,7 +89,7 @@ public final class TerminalEmulator: @unchecked Sendable {
     private var charsetG1: Charset = .ascii
     private var useG1: Bool = false
 
-    private var title: String = "NeuralTerm"
+    private var title: String = "Termora"
 
     // Parser state
     private enum ParseState {
@@ -205,10 +205,12 @@ public final class TerminalEmulator: @unchecked Sendable {
         if clampedOffset == 0 {
             visible = primaryGrid
         } else {
-            let totalLines = scrollback + primaryGrid
-            let start = max(0, totalLines.count - rows - clampedOffset)
-            let end = min(totalLines.count, start + rows)
-            visible = Array(totalLines[start..<end])
+            let totalLineCount = scrollback.count + primaryGrid.count
+            let start = max(0, totalLineCount - rows - clampedOffset)
+            let end = min(totalLineCount, start + rows)
+            visible = (start..<end).map { index in
+                index < scrollback.count ? scrollback[index] : primaryGrid[index - scrollback.count]
+            }
         }
 
         return TerminalSnapshot(
@@ -234,15 +236,26 @@ public final class TerminalEmulator: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let allRows: [[TerminalCell]] = isAlternateScreen ? alternateGrid : (scrollback + primaryGrid)
-        let slice = allRows.suffix(max(1, maxLines))
+        let lineCount = isAlternateScreen ? alternateGrid.count : scrollback.count + primaryGrid.count
+        let start = max(0, lineCount - max(1, maxLines))
         var lines: [String] = []
-        for row in slice {
+        for index in start..<lineCount {
+            let row: [TerminalCell]
+            if isAlternateScreen {
+                row = alternateGrid[index]
+            } else if index < scrollback.count {
+                row = scrollback[index]
+            } else {
+                row = primaryGrid[index - scrollback.count]
+            }
             var line = ""
             for cell in row where cell.width != 0 {
                 line.append(cell.character)
             }
-            lines.append(line.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression))
+            while line.last?.isWhitespace == true {
+                line.removeLast()
+            }
+            lines.append(line)
         }
         while lines.last?.isEmpty == true {
             lines.removeLast()

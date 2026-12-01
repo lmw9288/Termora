@@ -362,9 +362,9 @@ private struct BastionProfileEditorSheet: View {
 
                 SecureField("登录密码 (可选，存入 Keychain)", text: $password)
                 SecureField("MFA / TOTP Secret 或 otpauth:// (可选)", text: $totpSecret)
-                TextField("Opt> 快捷目标资产 (可选，如 10.0.1.20)", text: $jumpServerTarget)
+                TextField("Opt> 快捷目标资产 (可选，如 192.0.2.20)", text: $jumpServerTarget)
                 TextField("ProxyJump 多跳主机 -J (可选，如 ops@bastion-a)", text: $proxyJump)
-                TextField("本地端口转发 -L (可选，如 15432:10.0.1.5:5432)", text: $localForward)
+                TextField("本地端口转发 -L (可选，如 15432:192.0.2.5:5432)", text: $localForward)
             }
             .formStyle(.grouped)
 

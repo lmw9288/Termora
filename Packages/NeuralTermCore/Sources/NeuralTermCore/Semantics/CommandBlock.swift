@@ -120,19 +120,22 @@ public final class BlockStore {
                 guard !isAlternateScreenActive,
                       let idx = activeBlockIndex,
                       blocks.indices.contains(idx),
-                      blocks[idx].isRunning else {
+                      blocks[idx].isRunning,
+                      !blocks[idx].isOutputTruncated else {
                     continue
                 }
                 activeBlockHasANSIBytes = true
                 activeLineBuffer?.append(data)
                 if let buf = activeLineBuffer {
-                    blocks[idx].styledLines = buf.allSegments()
                     let plain = buf.plainText()
                     if plain.count <= maxOutputCharsPerBlock {
+                        blocks[idx].styledLines = buf.allSegments(maxCharacters: maxOutputCharsPerBlock)
                         blocks[idx].output = plain
                     } else {
+                        blocks[idx].styledLines = buf.allSegments(maxCharacters: maxOutputCharsPerBlock)
                         blocks[idx].output = String(plain.prefix(maxOutputCharsPerBlock))
                         blocks[idx].isOutputTruncated = true
+                        activeLineBuffer = nil
                     }
                 }
 

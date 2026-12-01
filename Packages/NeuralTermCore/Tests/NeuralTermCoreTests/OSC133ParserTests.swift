@@ -7,7 +7,7 @@ struct OSC133ParserTests {
     @Test("Extracts full OSC 133 + OSC 633;E + OSC 7 lifecycle and strips ANSI colors")
     func fullCommandLifecycle() {
         let scanner = SemanticStreamScanner()
-        let raw = "\u{1B}]7;file://macbook/Users/testuser/my%20repo\u{07}"
+        let raw = "\u{1B}]7;file://example-machine/Users/testuser/my%20repo\u{07}"
             + "\u{1B}]133;A\u{07}~/my repo % \u{1B}]133;B\u{07}"
             + "\u{1B}]633;E;echo hello\\x3b echo world\u{07}"
             + "\u{1B}]133;C\u{07}"
