@@ -146,17 +146,45 @@ public enum ShellEnvironmentHelper {
         let histPath = (NSHomeDirectory() as NSString).appendingPathComponent(".zsh_history")
         guard let data = FileManager.default.contents(atPath: histPath) else { return [] }
         let text = String(decoding: data, as: UTF8.self)
+        var commands: [String] = []
+        var currentExtendedCommand: String?
+
+        func extendedHistoryCommand(from line: String) -> String? {
+            guard line.hasPrefix(": "), let separator = line.firstIndex(of: ";") else { return nil }
+            let metadata = line[line.index(line.startIndex, offsetBy: 2)..<separator]
+            let fields = metadata.split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count == 2,
+                  Int64(fields[0]) != nil,
+                  Int(fields[1]) != nil else {
+                return nil
+            }
+            return String(line[line.index(after: separator)...])
+        }
+
+        let lines = text.components(separatedBy: .newlines)
+        for (index, line) in lines.enumerated() {
+            // The final empty component comes from the history file's trailing newline.
+            if line.isEmpty && index == lines.count - 1 { continue }
+            if let command = extendedHistoryCommand(from: line) {
+                if let currentExtendedCommand {
+                    commands.append(currentExtendedCommand)
+                }
+                currentExtendedCommand = command
+            } else if currentExtendedCommand != nil {
+                currentExtendedCommand = (currentExtendedCommand ?? "") + "\n" + line
+            } else if !line.isEmpty {
+                commands.append(line)
+            }
+        }
+        if let currentExtendedCommand {
+            commands.append(currentExtendedCommand)
+        }
+
         var seen = Set<String>()
         var result: [String] = []
 
-        for rawLine in text.components(separatedBy: .newlines).reversed() {
-            let cmd: String
-            if rawLine.hasPrefix(":"), let semi = rawLine.firstIndex(of: ";") {
-                cmd = String(rawLine[rawLine.index(after: semi)...])
-            } else {
-                cmd = rawLine
-            }
-            let trimmed = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
+        for command in commands.reversed() {
+            let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
             seen.insert(trimmed)
             result.append(trimmed)

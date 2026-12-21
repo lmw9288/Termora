@@ -15,12 +15,153 @@ private indirect enum PersistedSplitNode: Codable {
 
 private struct PersistedTab: Codable {
     let customTitle: String?
+    let automaticTitle: String?
     let root: PersistedSplitNode
+    let rawConversations: [[PersistedAIConversationTurn]]
+    let archivedConversationMetadata: [[PersistedArchivedAIConversation]]
+
+    private enum CodingKeys: String, CodingKey {
+        case customTitle
+        case automaticTitle
+        case root
+        case rawConversations
+        case archivedConversationMetadata
+    }
+
+    init(
+        customTitle: String?,
+        automaticTitle: String?,
+        root: PersistedSplitNode,
+        rawConversations: [[PersistedAIConversationTurn]] = [],
+        archivedConversationMetadata: [[PersistedArchivedAIConversation]] = []
+    ) {
+        self.customTitle = customTitle
+        self.automaticTitle = automaticTitle
+        self.root = root
+        self.rawConversations = rawConversations
+        self.archivedConversationMetadata = archivedConversationMetadata
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        customTitle = try values.decodeIfPresent(String.self, forKey: .customTitle)
+        automaticTitle = try values.decodeIfPresent(String.self, forKey: .automaticTitle)
+        root = try values.decode(PersistedSplitNode.self, forKey: .root)
+        rawConversations = try values.decodeIfPresent([[PersistedAIConversationTurn]].self, forKey: .rawConversations) ?? []
+        archivedConversationMetadata = try values.decodeIfPresent(
+            [[PersistedArchivedAIConversation]].self,
+            forKey: .archivedConversationMetadata
+        ) ?? []
+    }
+}
+
+struct PersistedAIConversationTurn: Codable {
+    let id: UUID
+    let role: String
+    let text: String
+    let screenContext: String?
+    let createdAt: Date?
+    let linkedCommandBlockID: UUID?
+
+    init(_ turn: OpenAICompatibleProvider.AIConversationTurn) {
+        id = turn.id
+        role = turn.role
+        text = String(turn.text.suffix(20_000))
+        screenContext = turn.screenContext.map { String($0.suffix(12_000)) }
+        createdAt = turn.createdAt
+        linkedCommandBlockID = turn.linkedCommandBlockID
+    }
+
+    var restored: OpenAICompatibleProvider.AIConversationTurn {
+        OpenAICompatibleProvider.AIConversationTurn(
+            id: id,
+            role: role,
+            text: text,
+            screenContext: screenContext,
+            createdAt: createdAt ?? Date(),
+            linkedCommandBlockID: linkedCommandBlockID
+        )
+    }
+}
+
+struct PersistedArchivedAIConversation: Codable {
+    let id: UUID?
+    let title: String?
+    let startedAt: Date?
+    let endedAt: Date?
+    let turns: [PersistedAIConversationTurn]
 }
 
 private struct PersistedWorkspace: Codable {
     let tabs: [PersistedTab]
     let selectedTabIndex: Int
+}
+
+private struct ClosedTerminalTabSnapshot: Codable, Identifiable {
+    let id: UUID
+    let closedAt: Date
+    let customTitle: String?
+    let automaticTitle: String?
+    let root: WorkspaceLaunchNode
+    let focusedPaneIndex: Int
+    let isPaneZoomed: Bool
+    let isBroadcastInput: Bool
+    let rawConversations: [[PersistedAIConversationTurn]]
+    let archivedConversations: [[PersistedArchivedAIConversation]]
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case closedAt
+        case customTitle
+        case automaticTitle
+        case root
+        case focusedPaneIndex
+        case isPaneZoomed
+        case isBroadcastInput
+        case rawConversations
+        case archivedConversations
+    }
+
+    init(
+        id: UUID,
+        closedAt: Date,
+        customTitle: String?,
+        automaticTitle: String?,
+        root: WorkspaceLaunchNode,
+        focusedPaneIndex: Int,
+        isPaneZoomed: Bool,
+        isBroadcastInput: Bool,
+        rawConversations: [[PersistedAIConversationTurn]] = [],
+        archivedConversations: [[PersistedArchivedAIConversation]] = []
+    ) {
+        self.id = id
+        self.closedAt = closedAt
+        self.customTitle = customTitle
+        self.automaticTitle = automaticTitle
+        self.root = root
+        self.focusedPaneIndex = focusedPaneIndex
+        self.isPaneZoomed = isPaneZoomed
+        self.isBroadcastInput = isBroadcastInput
+        self.rawConversations = rawConversations
+        self.archivedConversations = archivedConversations
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        closedAt = try values.decode(Date.self, forKey: .closedAt)
+        customTitle = try values.decodeIfPresent(String.self, forKey: .customTitle)
+        automaticTitle = try values.decodeIfPresent(String.self, forKey: .automaticTitle)
+        root = try values.decode(WorkspaceLaunchNode.self, forKey: .root)
+        focusedPaneIndex = try values.decode(Int.self, forKey: .focusedPaneIndex)
+        isPaneZoomed = try values.decode(Bool.self, forKey: .isPaneZoomed)
+        isBroadcastInput = try values.decode(Bool.self, forKey: .isBroadcastInput)
+        rawConversations = try values.decodeIfPresent([[PersistedAIConversationTurn]].self, forKey: .rawConversations) ?? []
+        archivedConversations = try values.decodeIfPresent(
+            [[PersistedArchivedAIConversation]].self,
+            forKey: .archivedConversations
+        ) ?? []
+    }
 }
 
 indirect enum WorkspaceLaunchNode: Codable, Equatable {
@@ -106,6 +247,27 @@ indirect enum SplitNode: Identifiable {
         }
     }
 
+    func inserting(_ node: SplitNode, beside targetID: UUID, axis: SplitAxis, before: Bool) -> SplitNode {
+        switch self {
+        case .leaf(let session):
+            guard session.id == targetID else { return self }
+            let target = SplitNode.leaf(session)
+            return .split(
+                id: UUID(),
+                axis: axis,
+                first: before ? node : target,
+                second: before ? target : node
+            )
+        case .split(let id, let existingAxis, let first, let second):
+            return .split(
+                id: id,
+                axis: existingAxis,
+                first: first.inserting(node, beside: targetID, axis: axis, before: before),
+                second: second.inserting(node, beside: targetID, axis: axis, before: before)
+            )
+        }
+    }
+
     func removing(targetID: UUID) -> SplitNode? {
         switch self {
         case .leaf(let session):
@@ -130,18 +292,22 @@ final class TerminalTab: Identifiable {
     var root: SplitNode
     var focusedPaneID: UUID
     var customTitle: String?
+    var automaticTitle: String?
     var isPaneZoomed: Bool = false
     var isBroadcastInput: Bool = false
+    var persistedArchivedConversations: [[PersistedArchivedAIConversation]] = []
 
-    init(initialSession: TerminalSessionController) {
+    init(initialSession: TerminalSessionController, automaticTitle: String? = nil) {
         self.root = .leaf(initialSession)
         self.focusedPaneID = initialSession.id
+        self.automaticTitle = automaticTitle
     }
 
-    init(root: SplitNode, customTitle: String?) {
+    init(root: SplitNode, customTitle: String?, automaticTitle: String? = nil) {
         self.root = root
         self.focusedPaneID = root.allSessions.first!.id
         self.customTitle = customTitle
+        self.automaticTitle = automaticTitle
     }
 
     var focusedSession: TerminalSessionController {
@@ -151,6 +317,9 @@ final class TerminalTab: Identifiable {
     var displayTitle: String {
         if let custom = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             return custom
+        }
+        if let automatic = automaticTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !automatic.isEmpty {
+            return automatic
         }
         let session = focusedSession
         if let bastion = session.activeBastionProfile {
@@ -171,11 +340,14 @@ final class TerminalTab: Identifiable {
 final class WorkspaceStore {
     private static let layoutStorageKey = "NeuralTerm.WorkspaceLayout.v1"
     private static let launchPresetsStorageKey = "Termora.WorkspaceLaunchPresets.v1"
+    private static let recentlyClosedTabsStorageKey = "Termora.RecentlyClosedTabs.v1"
 
     let aiSettings = AISettingsModel()
     let bastionStore = BastionStore()
     let snippetStore = SnippetStore()
     var tabs: [TerminalTab] = []
+    private var recentlyClosedTabs: [ClosedTerminalTabSnapshot] = []
+    @ObservationIgnored private var rawConversationSaveTask: Task<Void, Never>?
     var launchPresets: [WorkspaceLaunchPreset] = [] {
         didSet { saveLaunchPresets() }
     }
@@ -195,11 +367,23 @@ final class WorkspaceStore {
             self.launchPresets = decoded
         }
 
+        if let data = UserDefaults.standard.data(forKey: Self.recentlyClosedTabsStorageKey),
+           let decoded = try? JSONDecoder().decode([ClosedTerminalTabSnapshot].self, from: data) {
+            self.recentlyClosedTabs = decoded
+        }
+
         if let restored = Self.loadPersistedWorkspace(), !restored.tabs.isEmpty {
             var loadedTabs: [TerminalTab] = []
             for savedTab in restored.tabs {
                 let node = Self.buildSplitNode(from: savedTab.root, settings: aiSettings, bastionStore: bastionStore)
-                loadedTabs.append(TerminalTab(root: node, customTitle: savedTab.customTitle))
+                Self.restoreRawConversations(savedTab.rawConversations, into: node)
+                let restoredTab = TerminalTab(
+                    root: node,
+                    customTitle: savedTab.customTitle,
+                    automaticTitle: savedTab.automaticTitle
+                )
+                restoredTab.persistedArchivedConversations = savedTab.archivedConversationMetadata
+                loadedTabs.append(restoredTab)
             }
             self.tabs = loadedTabs
             let clampedIdx = min(max(0, restored.selectedTabIndex), loadedTabs.count - 1)
@@ -214,6 +398,8 @@ final class WorkspaceStore {
         for tab in tabs {
             refreshBroadcastHandlers(for: tab)
         }
+
+        restoreArchivedConversations()
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -258,7 +444,7 @@ final class WorkspaceStore {
         guard let target = tabs.first(where: { $0.id == id }) else { return }
         let cwd = target.focusedSession.blockStore.currentDirectory
         let session = TerminalSessionController(settings: aiSettings, bastionStore: bastionStore, initialDirectory: cwd)
-        let copy = TerminalTab(initialSession: session)
+        let copy = TerminalTab(initialSession: session, automaticTitle: target.automaticTitle)
         refreshBroadcastHandlers(for: copy)
         if let idx = tabs.firstIndex(where: { $0.id == id }) {
             tabs.insert(copy, at: idx + 1)
@@ -269,9 +455,96 @@ final class WorkspaceStore {
         saveLayout()
     }
 
+    func reorderTab(_ id: UUID, relativeTo targetID: UUID, after: Bool) {
+        guard id != targetID,
+              let sourceIndex = tabs.firstIndex(where: { $0.id == id }) else { return }
+
+        var reorderedTabs = tabs
+        let movedTab = reorderedTabs.remove(at: sourceIndex)
+        guard let targetIndex = reorderedTabs.firstIndex(where: { $0.id == targetID }) else { return }
+        let insertionIndex = targetIndex + (after ? 1 : 0)
+        reorderedTabs.insert(movedTab, at: insertionIndex)
+
+        guard reorderedTabs.map(\.id) != tabs.map(\.id) else { return }
+        tabs = reorderedTabs
+        saveLayout()
+    }
+
+    @discardableResult
+    func moveTabIntoSplit(
+        _ sourceTabID: UUID,
+        beside targetPaneID: UUID,
+        axis: SplitAxis,
+        insertBefore: Bool
+    ) -> Bool {
+        guard tabs.count > 1,
+              let sourceIndex = tabs.firstIndex(where: { $0.id == sourceTabID }),
+              let targetTab = tabs.first(where: { $0.root.session(withID: targetPaneID) != nil }),
+              targetTab.id != sourceTabID else {
+            return false
+        }
+
+        let sourceTab = tabs[sourceIndex]
+        let movedRoot = sourceTab.root
+        let movedFocusedPaneID = movedRoot.session(withID: sourceTab.focusedPaneID)?.id
+            ?? movedRoot.allSessions.first?.id
+        targetTab.isPaneZoomed = false
+        targetTab.root = targetTab.root.inserting(
+            movedRoot,
+            beside: targetPaneID,
+            axis: axis,
+            before: insertBefore
+        )
+        if let movedFocusedPaneID {
+            targetTab.focusedPaneID = movedFocusedPaneID
+        }
+        refreshBroadcastHandlers(for: targetTab)
+
+        tabs.remove(at: sourceIndex)
+        selectedTabID = targetTab.id
+        saveLayout()
+        RuntimeLog.info("workspace.tab.split_dragged", fields: [
+            "axis": axis.rawValue,
+            "moved_pane_count": String(movedRoot.allSessions.count),
+            "target_pane_count": String(targetTab.root.allSessions.count)
+        ])
+        return true
+    }
+
+    var canReopenRecentlyClosedTab: Bool {
+        recentlyClosedTabs.contains(where: canRestore)
+    }
+
+    @discardableResult
+    func reopenRecentlyClosedTab() -> Bool {
+        guard let index = recentlyClosedTabs.firstIndex(where: canRestore) else { return false }
+        let snapshot = recentlyClosedTabs.remove(at: index)
+        let root = Self.buildLaunchNode(from: snapshot.root, settings: aiSettings, bastionStore: bastionStore)
+        Self.restoreRawConversations(snapshot.rawConversations, into: root)
+        let tab = TerminalTab(root: root, customTitle: snapshot.customTitle, automaticTitle: snapshot.automaticTitle)
+        tab.persistedArchivedConversations = snapshot.archivedConversations
+        let sessions = root.allSessions
+        let focusedIndex = min(max(snapshot.focusedPaneIndex, 0), sessions.count - 1)
+        tab.focusedPaneID = sessions[focusedIndex].id
+        tab.isPaneZoomed = snapshot.isPaneZoomed && sessions.count > 1
+        tab.isBroadcastInput = snapshot.isBroadcastInput && sessions.count > 1
+        refreshBroadcastHandlers(for: tab)
+        tabs.append(tab)
+        selectedTabID = tab.id
+        saveRecentlyClosedTabs()
+        saveLayout()
+        RuntimeLog.info("workspace.tab.reopened", fields: [
+            "pane_count": String(sessions.count),
+            "remote_pane_count": String(snapshot.root.bastionProfileIDs.count)
+        ])
+        return true
+    }
+
     func closeOtherTabs(except keepID: UUID) {
         guard tabs.count > 1 else { return }
-        for tab in tabs where tab.id != keepID {
+        let closingTabs = tabs.filter { $0.id != keepID }
+        rememberClosedTabs(closingTabs)
+        for tab in closingTabs {
             for s in tab.root.allSessions {
                 s.shutdown()
             }
@@ -299,6 +572,7 @@ final class WorkspaceStore {
 
     func closeTab(_ id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        rememberClosedTabs([tabs[idx]])
         for s in tabs[idx].root.allSessions {
             s.shutdown()
         }
@@ -415,6 +689,22 @@ final class WorkspaceStore {
     func refreshBroadcastHandlers(for tab: TerminalTab) {
         let sessions = tab.root.allSessions
         for session in sessions {
+            session.onRawConversationChanged = { [weak self] in
+                self?.scheduleRawConversationSave()
+            }
+            session.onSessionTitleGenerated = { [weak self, weak tab] title, isManual in
+                guard let self, let tab else { return }
+                if isManual {
+                    tab.customTitle = nil
+                    tab.automaticTitle = title
+                    self.saveLayout()
+                    return
+                }
+                guard tab.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true,
+                      tab.automaticTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true else { return }
+                tab.automaticTitle = title
+                self.saveLayout()
+            }
             session.onLongCommandFinished = { [weak self, weak tab, weak session] failed in
                 guard let self, let tab, let session else { return }
                 if self.selectedTabID != tab.id {
@@ -443,17 +733,88 @@ final class WorkspaceStore {
         }
     }
 
+    func regenerateSessionTitle(for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }),
+              !tab.focusedSession.isGeneratingSessionTitle else { return }
+        tab.focusedSession.regenerateSessionTitle()
+    }
+
     func saveLayout() {
         let persistedTabs = tabs.map { tab in
             PersistedTab(
                 customTitle: tab.customTitle,
-                root: Self.persistSplitNode(tab.root)
+                automaticTitle: tab.automaticTitle,
+                root: Self.persistSplitNode(tab.root),
+                rawConversations: tab.root.allSessions.map(Self.persistRawConversation),
+                archivedConversationMetadata: tab.root.allSessions.map(Self.persistArchivedConversation)
             )
         }
         let selectedIdx = tabs.firstIndex(where: { $0.id == selectedTabID }) ?? 0
         let payload = PersistedWorkspace(tabs: persistedTabs, selectedTabIndex: selectedIdx)
         if let data = try? JSONEncoder().encode(payload) {
             UserDefaults.standard.set(data, forKey: Self.layoutStorageKey)
+        }
+    }
+
+    private func scheduleRawConversationSave() {
+        rawConversationSaveTask?.cancel()
+        rawConversationSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveLayout()
+        }
+    }
+
+    private static func persistRawConversation(_ session: TerminalSessionController) -> [PersistedAIConversationTurn] {
+        session.rawConversation.suffix(40).map(PersistedAIConversationTurn.init)
+    }
+
+    private static func persistArchivedConversation(_ session: TerminalSessionController) -> [PersistedArchivedAIConversation] {
+        session.archivedRawConversations.suffix(12).map { item in
+            PersistedArchivedAIConversation(
+                id: item.id,
+                title: item.title,
+                startedAt: item.startedAt,
+                endedAt: item.endedAt,
+                turns: item.turns.suffix(80).map(PersistedAIConversationTurn.init)
+            )
+        }
+    }
+
+    private static func restoreRawConversations(
+        _ conversations: [[PersistedAIConversationTurn]],
+        into node: SplitNode
+    ) {
+        for (index, session) in node.allSessions.enumerated() where conversations.indices.contains(index) {
+            let turns = conversations[index].map(\.restored)
+                .filter { !($0.role == "assistant" && $0.text.isEmpty) }
+            session.rawConversation = turns
+            session.rawLastSnapshottedScreen = turns.reversed().compactMap(\.screenContext).first ?? ""
+            session.isRawCommandOverlayOpen = !turns.isEmpty
+        }
+    }
+
+    private func restoreArchivedConversations() {
+        for tab in tabs {
+            let sessions = tab.root.allSessions
+            for (index, session) in sessions.enumerated() {
+                let metadata: [PersistedArchivedAIConversation] = tab.persistedArchivedConversations.indices.contains(index)
+                    ? tab.persistedArchivedConversations[index]
+                    : []
+                session.archivedRawConversations = metadata.compactMap { item in
+                    let turns = item.turns
+                        .map { $0.restored }
+                        .filter { !($0.role == "assistant" && $0.text.isEmpty) }
+                    guard !turns.isEmpty else { return nil }
+                    return ArchivedAIConversation(
+                        id: item.id ?? UUID(),
+                        title: item.title ?? "已归档 AI 会话",
+                        startedAt: item.startedAt ?? Date(),
+                        endedAt: item.endedAt ?? Date(),
+                        turns: turns
+                    )
+                }
+            }
         }
     }
 
@@ -487,6 +848,41 @@ final class WorkspaceStore {
         }
     }
 
+    private func canRestore(_ snapshot: ClosedTerminalTabSnapshot) -> Bool {
+        let availableProfileIDs = Set(bastionStore.profiles.map(\.id))
+        return snapshot.root.bastionProfileIDs.allSatisfy(availableProfileIDs.contains)
+    }
+
+    private func rememberClosedTabs(_ tabsToRemember: [TerminalTab]) {
+        let snapshots = tabsToRemember.compactMap { tab -> ClosedTerminalTabSnapshot? in
+            let sessions = tab.root.allSessions
+            guard !sessions.isEmpty else { return nil }
+            let focusedIndex = sessions.firstIndex(where: { $0.id == tab.focusedPaneID }) ?? 0
+            return ClosedTerminalTabSnapshot(
+                id: UUID(),
+                closedAt: Date(),
+                customTitle: tab.customTitle,
+                automaticTitle: tab.automaticTitle,
+                root: Self.makeLaunchNode(from: tab.root),
+                focusedPaneIndex: focusedIndex,
+                isPaneZoomed: tab.isPaneZoomed,
+                isBroadcastInput: tab.isBroadcastInput,
+                rawConversations: sessions.map(Self.persistRawConversation),
+                archivedConversations: sessions.map(Self.persistArchivedConversation)
+            )
+        }
+        guard !snapshots.isEmpty else { return }
+        recentlyClosedTabs.insert(contentsOf: snapshots.reversed(), at: 0)
+        recentlyClosedTabs = Array(recentlyClosedTabs.prefix(8))
+        saveRecentlyClosedTabs()
+    }
+
+    private func saveRecentlyClosedTabs() {
+        if let data = try? JSONEncoder().encode(recentlyClosedTabs) {
+            UserDefaults.standard.set(data, forKey: Self.recentlyClosedTabsStorageKey)
+        }
+    }
+
     private static func buildLaunchNode(
         from node: WorkspaceLaunchNode,
         settings: AISettingsModel,
@@ -502,7 +898,9 @@ final class WorkspaceStore {
                 initialDirectory: validCWD,
                 bastionProfile: profile
             )
-            session.isClassicRawMode = isClassicRaw
+            // Command sessions must stay in passthrough mode, even when they
+            // were restored from an older persisted Block-mode workspace.
+            session.isClassicRawMode = true
             return .leaf(session)
         case .split(let axis, let first, let second):
             return .split(
@@ -531,7 +929,9 @@ final class WorkspaceStore {
                 initialDirectory: validCWD,
                 bastionProfile: bastionProfile
             )
-            session.isClassicRawMode = isClassicRaw
+            // Keep restored and recently closed sessions consistent with the
+            // current shell-only passthrough behavior.
+            session.isClassicRawMode = true
             return .leaf(session)
         case .split(let axis, let first, let second):
             return .split(

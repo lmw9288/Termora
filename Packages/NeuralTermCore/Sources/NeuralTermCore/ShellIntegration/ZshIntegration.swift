@@ -102,10 +102,12 @@ public struct ZshIntegration: Sendable {
 
             __neuralterm_precmd() {
                 local last_exit=$?
-                if [[ "$__neuralterm_in_command" -eq 1 ]]; then
-                    printf '\e]133;D;%d\a' "$last_exit"
-                    __neuralterm_in_command=0
-                fi
+                # Always send a completion boundary when zsh is about to show a
+                # prompt. Themes and user hooks can reset shell variables between
+                # preexec and precmd; conditioning this marker on our flag leaves
+                # completed commands looking like they are still running.
+                printf '\e]133;D;%d\a' "$last_exit"
+                __neuralterm_in_command=0
                 __neuralterm_emit_cwd
 
                 if [[ "$PROMPT" != *"133;A"* ]]; then

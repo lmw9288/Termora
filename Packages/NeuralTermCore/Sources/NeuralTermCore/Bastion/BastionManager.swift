@@ -142,8 +142,9 @@ public enum BastionPromptDetector {
 /// Heuristic list of interactive/remote commands that should immediately enter Raw Passthrough Mode
 /// even before Alternate Screen or termios flags change.
 public enum InteractiveCommandClassifier {
+    private static let remoteCommands: Set<String> = ["ssh", "sftp", "scp", "mosh", "telnet"]
     private static let interactiveCommands: Set<String> = [
-        "ssh", "sftp", "scp", "mosh", "telnet", "nc", "socat",
+        "ssh", "sftp", "scp", "mosh", "telnet", "socat",
         "tmux", "screen", "byobu",
         "vim", "nvim", "vi", "nano", "emacs", "micro",
         "htop", "btop", "top", "less", "more", "man",
@@ -165,6 +166,22 @@ public enum InteractiveCommandClassifier {
             if interactiveCommands.contains(binary) {
                 return true
             }
+            if binary == "docker" || binary == "podman" || binary == "kubectl" {
+                return tokens.contains("exec") || tokens.contains("attach") || tokens.contains("run")
+            }
+            return false
+        }
+        return false
+    }
+
+    public static func isRemoteCommand(_ commandLine: String) -> Bool {
+        let tokens = commandLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        for token in tokens {
+            if token.contains("=") && !token.hasPrefix("-") { continue }
+            let binary = (token as NSString).lastPathComponent
+            if remoteCommands.contains(binary) { return true }
             if binary == "docker" || binary == "podman" || binary == "kubectl" {
                 return tokens.contains("exec") || tokens.contains("attach") || tokens.contains("run")
             }

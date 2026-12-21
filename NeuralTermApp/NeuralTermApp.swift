@@ -14,22 +14,43 @@ private final class WindowTitleBarDragNSView: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        guard event.clickCount >= 2 else {
+        guard let window, window.styleMask.contains(.resizable), event.clickCount >= 2 else {
             // Let AppKit finish the first click so it can recognize the second click.
             super.mouseDown(with: event)
             return
         }
 
-        guard let window, window.isZoomable else { return }
         DispatchQueue.main.async { [weak window] in
-            guard let window, window.isZoomable else { return }
-            window.performZoom(nil)
+            guard let window else { return }
+            (NSApp.delegate as? NeuralTermAppDelegate)?.toggleWindowMaximize(window)
         }
     }
 }
 
+@MainActor
 private final class NeuralTermAppDelegate: NSObject, NSApplicationDelegate {
+    private var titleBarMouseDownMonitor: Any?
+    private let restoreFrames = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        titleBarMouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard event.clickCount == 2, let window = event.window else { return event }
+            let locationInWindow = event.locationInWindow
+            let windowReference = Unmanaged.passUnretained(window)
+
+            let didHandle = MainActor.assumeIsolated { [weak self] in
+                guard let self,
+                      self.isInNativeTitleBar(at: locationInWindow, of: windowReference.takeUnretainedValue()) else {
+                    return false
+                }
+
+                self.toggleWindowMaximize(windowReference.takeUnretainedValue())
+                return true
+            }
+
+            return didHandle ? nil : event
+        }
+
         if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
            let icon = NSImage(contentsOf: icnsURL) {
             NSApp.applicationIconImage = icon
@@ -47,6 +68,43 @@ private final class NeuralTermAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         RuntimeLog.info("app.terminate")
+    }
+
+    func toggleWindowMaximize(_ window: NSWindow) {
+        guard let screen = window.screen ?? NSScreen.main else { return }
+
+        let targetFrame = screen.visibleFrame
+        if framesMatch(window.frame, targetFrame),
+           let restoreFrame = restoreFrames.object(forKey: window)?.rectValue {
+            restoreFrames.removeObject(forKey: window)
+            window.setFrame(restoreFrame, display: true, animate: true)
+        } else {
+            restoreFrames.setObject(NSValue(rect: window.frame), forKey: window)
+            window.setFrame(targetFrame, display: true, animate: true)
+        }
+    }
+
+    private func isInNativeTitleBar(at locationInWindow: NSPoint, of window: NSWindow) -> Bool {
+        let titleBarHeight = window.frame.height - window.contentLayoutRect.height
+        guard titleBarHeight > 0 else { return false }
+
+        let screenPoint = window.convertPoint(toScreen: locationInWindow)
+        guard screenPoint.y >= window.frame.maxY - titleBarHeight else { return false }
+
+        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = window.standardWindowButton(buttonType) else { continue }
+            let buttonFrame = button.convert(button.bounds, to: nil)
+            if buttonFrame.contains(locationInWindow) { return false }
+        }
+
+        return true
+    }
+
+    private func framesMatch(_ lhs: NSRect, _ rhs: NSRect) -> Bool {
+        abs(lhs.minX - rhs.minX) < 2
+            && abs(lhs.minY - rhs.minY) < 2
+            && abs(lhs.width - rhs.width) < 2
+            && abs(lhs.height - rhs.height) < 2
     }
 }
 
@@ -76,6 +134,12 @@ struct NeuralTermApp: App {
                     workspace.newTab()
                 }
                 .keyboardShortcut("t", modifiers: .command)
+
+                Button("重新打开已关闭会话") {
+                    workspace.reopenRecentlyClosedTab()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(!workspace.canReopenRecentlyClosedTab)
             }
 
             CommandMenu("分屏与堡垒机") {
@@ -128,17 +192,12 @@ struct NeuralTermApp: App {
 
                 Divider()
 
-                Button("切换 Block 流 / 纯直通模式") {
-                    workspace.activeSession.toggleDisplayMode()
-                }
-                .keyboardShortcut("\\", modifiers: .command)
-
                 Button("终端内查找") {
                     workspace.activeSession.isSearchBarOpen.toggle()
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
-                Button("AI 生成命令") {
+                Button("打开 AI 对话") {
                     workspace.activeSession.activateAIHelper()
                 }
                 .keyboardShortcut("k", modifiers: .command)
@@ -152,6 +211,20 @@ struct NeuralTermApp: App {
                     workspace.activeSession.clearTerminal()
                 }
                 .keyboardShortcut("l", modifiers: .command)
+
+                Divider()
+
+                Button("定位上一条命令") {
+                    workspace.activeSession.navigateCommandBlock(older: true)
+                }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                .disabled(workspace.activeSession.shouldShowRawTerminal || workspace.activeSession.blockStore.blocks.isEmpty)
+
+                Button("定位下一条命令") {
+                    workspace.activeSession.navigateCommandBlock(older: false)
+                }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                .disabled(workspace.activeSession.shouldShowRawTerminal || workspace.activeSession.blockStore.blocks.isEmpty)
 
                 Divider()
 
@@ -218,77 +291,99 @@ private struct WorkspaceRootView: View {
             Color(red: bg.r, green: bg.g, blue: bg.b, opacity: workspace.aiSettings.windowOpacity)
                 .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                minimalTabBar
-                Divider().opacity(0.18)
+            GeometryReader { geometry in
+                let isCompact = geometry.size.width < 1_024
+                let sidebarWidth = min(max(geometry.size.width * 0.22, 190), 280)
 
-                if workspace.activeTab.isBroadcastInput && workspace.activeTab.root.allSessions.count > 1 {
-                    HStack(spacing: 8) {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.orange)
-                        Text("广播输入已开启 · 当前同标签 \(workspace.activeTab.root.allSessions.count) 个窗格正在同步接收键入/粘贴/Ctrl+C")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.orange)
-                        Spacer()
-                        Button("关闭广播 (⌘⇧B)") {
-                            workspace.toggleBroadcastInput()
+                VStack(spacing: 0) {
+                    minimalTabBar(isCompact: isCompact)
+                    Divider().opacity(0.18)
+
+                    if workspace.activeTab.isBroadcastInput && workspace.activeTab.root.allSessions.count > 1 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text("广播输入已开启 · 当前同标签 \(workspace.activeTab.root.allSessions.count) 个窗格正在同步接收键入/粘贴/Ctrl+C")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("关闭广播 (⌘⇧B)") {
+                                workspace.toggleBroadcastInput()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.14))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.orange.opacity(0.14))
-                }
 
-                HStack(spacing: 0) {
-                    WorkspaceSessionSidebar(
-                        workspace: workspace,
-                        showBastionSheet: $showBastionSheet,
-                        showWorkspacePresetsSheet: $showWorkspacePresetsSheet
-                    )
-                    .frame(width: 240)
-                    Divider().opacity(0.3)
+                    HStack(spacing: 0) {
+                        WorkspaceSessionSidebar(
+                            workspace: workspace,
+                            showBastionSheet: $showBastionSheet,
+                            showWorkspacePresetsSheet: $showWorkspacePresetsSheet
+                        )
+                        .frame(width: sidebarWidth)
+                        Divider().opacity(0.3)
 
-                    Group {
-                        if workspace.activeTab.isPaneZoomed {
-                            TerminalPaneContainerView(
-                                session: workspace.activeTab.focusedSession,
-                                isFocusedPane: true,
-                                paneCount: workspace.activeTab.root.allSessions.count,
-                                isPaneZoomed: true,
-                                onToggleZoom: { workspace.toggleActivePaneZoom() },
-                                onClosePane: { workspace.closePane(workspace.activeTab.focusedPaneID) },
-                                onFocused: {},
-                                onSaveSnippet: { block in
-                                    workspace.snippetStore.saveFromCommand(block.command) != nil
-                                }
-                            )
-                            .id(workspace.activeTab.focusedSession.id)
-                        } else {
-                            SplitNodeContainerView(
-                                node: workspace.activeTab.root,
-                                focusedPaneID: workspace.activeTab.focusedPaneID,
-                                paneCount: workspace.activeTab.root.allSessions.count,
-                                isPaneZoomed: workspace.activeTab.isPaneZoomed,
-                                onFocusPane: { id in
-                                    workspace.activeTab.focusedPaneID = id
-                                },
-                                onToggleZoom: {
-                                    workspace.toggleActivePaneZoom()
-                                },
-                                onClosePane: { id in
-                                    workspace.closePane(id)
-                                },
-                                onSaveSnippet: { block in
-                                    workspace.snippetStore.saveFromCommand(block.command) != nil
-                                }
-                            )
+                        Group {
+                            if workspace.activeTab.isPaneZoomed {
+                                TerminalPaneContainerView(
+                                    session: workspace.activeTab.focusedSession,
+                                    isFocusedPane: true,
+                                    paneCount: workspace.activeTab.root.allSessions.count,
+                                    isPaneZoomed: true,
+                                    onToggleZoom: { workspace.toggleActivePaneZoom() },
+                                    onClosePane: { workspace.closePane(workspace.activeTab.focusedPaneID) },
+                                    onFocused: {},
+                                    onMoveTabIntoSplit: { sourceTabID, targetPaneID, axis, insertBefore in
+                                        workspace.moveTabIntoSplit(
+                                            sourceTabID,
+                                            beside: targetPaneID,
+                                            axis: axis,
+                                            insertBefore: insertBefore
+                                        )
+                                    },
+                                    onSaveSnippet: { block in
+                                        workspace.snippetStore.saveFromCommand(block.command) != nil
+                                    }
+                                )
+                                .id(workspace.activeTab.focusedSession.id)
+                            } else {
+                                SplitNodeContainerView(
+                                    node: workspace.activeTab.root,
+                                    focusedPaneID: workspace.activeTab.focusedPaneID,
+                                    paneCount: workspace.activeTab.root.allSessions.count,
+                                    isPaneZoomed: workspace.activeTab.isPaneZoomed,
+                                    onFocusPane: { id in
+                                        workspace.activeTab.focusedPaneID = id
+                                    },
+                                    onToggleZoom: {
+                                        workspace.toggleActivePaneZoom()
+                                    },
+                                    onClosePane: { id in
+                                        workspace.closePane(id)
+                                    },
+                                    onMoveTabIntoSplit: { sourceTabID, targetPaneID, axis, insertBefore in
+                                        workspace.moveTabIntoSplit(
+                                            sourceTabID,
+                                            beside: targetPaneID,
+                                            axis: axis,
+                                            insertBefore: insertBefore
+                                        )
+                                    },
+                                    onSaveSnippet: { block in
+                                        workspace.snippetStore.saveFromCommand(block.command) != nil
+                                    }
+                                )
+                            }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height)
             }
         }
         .sheet(isPresented: $showSettingsSheet) {
@@ -318,7 +413,7 @@ private struct WorkspaceRootView: View {
         }
     }
 
-    private var minimalTabBar: some View {
+    private func minimalTabBar(isCompact: Bool) -> some View {
         HStack(spacing: 8) {
             Spacer().frame(width: 68)
 
@@ -330,17 +425,26 @@ private struct WorkspaceRootView: View {
                 Button {
                     showCommandPalette = true
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "command")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.orange)
-                        Text("命令面板")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                    Group {
+                        if isCompact {
+                            Image(systemName: "command")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "command")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.orange)
+                                Text("命令面板")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, isCompact ? 6 : 8)
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.07), in: Capsule())
+                    .accessibilityLabel("命令面板")
                 }
                 .buttonStyle(.plain)
                 .help("打开命令面板与常用片段 (⌘⇧P)")
@@ -430,15 +534,6 @@ private struct WorkspaceRootView: View {
 
                     Divider()
 
-                    Button {
-                        workspace.activeSession.toggleDisplayMode()
-                    } label: {
-                        Label(
-                            workspace.activeSession.shouldShowRawTerminal ? "切换到 Block 模式" : "切换到直通模式",
-                            systemImage: "terminal"
-                        )
-                    }
-
                     Menu {
                         Section("深色主题") {
                             ForEach(TerminalTheme.darkThemes) { theme in
@@ -513,17 +608,26 @@ private struct WorkspaceRootView: View {
                         Label("AI 与终端设置…", systemImage: "slider.horizontal.3")
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        Text("更多")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                    Group {
+                        if isCompact {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            HStack(spacing: 4) {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                Text("更多")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, isCompact ? 6 : 8)
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.07), in: Capsule())
+                    .accessibilityLabel("更多")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -541,6 +645,33 @@ private struct WorkspaceSessionSidebar: View {
     @Binding var showWorkspacePresetsSheet: Bool
     @State private var renamingTab: TerminalTab?
     @State private var renameDraft = ""
+    @State private var sessionFilter = ""
+    @State private var dropTargetTabID: UUID?
+
+    private var filteredTabs: [TerminalTab] {
+        let terms = sessionFilter
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        guard !terms.isEmpty else { return workspace.tabs }
+
+        return workspace.tabs.filter { tab in
+            var searchableValues = [tab.displayTitle, tab.customTitle ?? ""]
+            for session in tab.root.allSessions {
+                searchableValues.append(contentsOf: [
+                    session.title,
+                    session.activeBastionProfile?.name,
+                    session.activeBastionProfile?.host,
+                    session.activeBastionProfile?.username,
+                    session.blockStore.currentDirectory,
+                    session.gitStatus?.branch,
+                    session.blockStore.activeBlock?.command
+                ].compactMap { $0 })
+            }
+            let searchableText = searchableValues.joined(separator: " ")
+            return terms.allSatisfy { searchableText.localizedCaseInsensitiveContains($0) }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -554,6 +685,15 @@ private struct WorkspaceSessionSidebar: View {
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: 4)
                 Menu {
+                    Button {
+                        workspace.reopenRecentlyClosedTab()
+                    } label: {
+                        Label("重新打开已关闭会话", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(!workspace.canReopenRecentlyClosedTab)
+
+                    Divider()
+
                     Button {
                         workspace.newTab()
                     } label: {
@@ -585,10 +725,64 @@ private struct WorkspaceSessionSidebar: View {
 
             Divider().opacity(0.5)
 
+            if workspace.tabs.count >= 3 || !sessionFilter.isEmpty {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("筛选会话、主机、目录…", text: $sessionFilter)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .onSubmit {
+                            if let first = filteredTabs.first {
+                                workspace.selectedTabID = first.id
+                            }
+                        }
+                    if !sessionFilter.isEmpty {
+                        Button {
+                            sessionFilter = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清除筛选")
+                    }
+                    Text("\(filteredTabs.count)")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                .padding(.horizontal, 9)
+                .padding(.top, 8)
+            }
+
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(workspace.tabs) { tab in
-                        sessionRow(tab)
+                    if filteredTabs.isEmpty {
+                        VStack(spacing: 7) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 19))
+                                .foregroundStyle(.tertiary)
+                            Text("没有匹配的会话")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Button("清除筛选") {
+                                sessionFilter = ""
+                            }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 26)
+                    } else {
+                        ForEach(filteredTabs) { tab in
+                            sessionRow(tab)
+                        }
                     }
                 }
                 .padding(.horizontal, 9)
@@ -597,7 +791,7 @@ private struct WorkspaceSessionSidebar: View {
 
             Divider().opacity(0.5)
             HStack(spacing: 6) {
-                Text("点击会话切换")
+                Text("拖动排序 · 拖到窗格边缘分屏")
                 Spacer()
                 Text("⌘T 新建")
             }
@@ -621,10 +815,19 @@ private struct WorkspaceSessionSidebar: View {
                     Circle()
                         .fill(tab.focusedSession.isRunning ? Color.green : Color.orange)
                         .frame(width: 7, height: 7)
+                    if tab.focusedSession.isGeneratingSessionTitle {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 10, height: 10)
+                            .accessibilityLabel("AI 正在生成会话标题")
+                            .transition(.scale.combined(with: .opacity))
+                    }
                     Text(tab.displayTitle)
                         .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .contentTransition(.opacity)
+                        .animation(.easeInOut(duration: 0.28), value: tab.displayTitle)
                     Spacer(minLength: 0)
                     if tab.root.allSessions.count > 1 {
                         Text("\(tab.root.allSessions.count)")
@@ -641,6 +844,7 @@ private struct WorkspaceSessionSidebar: View {
                 .padding(.leading, 9)
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
+                .animation(.easeInOut(duration: 0.2), value: tab.focusedSession.isGeneratingSessionTitle)
             }
             .buttonStyle(.plain)
 
@@ -664,7 +868,11 @@ private struct WorkspaceSessionSidebar: View {
                 .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
         )
         .overlay {
-            if isSelected {
+            if dropTargetTabID == tab.id {
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.accentColor.opacity(0.8), lineWidth: 2)
+                    .allowsHitTesting(false)
+            } else if isSelected {
                 RoundedRectangle(cornerRadius: 7)
                     .stroke(Color.accentColor.opacity(0.16), lineWidth: 1)
                     .allowsHitTesting(false)
@@ -675,6 +883,19 @@ private struct WorkspaceSessionSidebar: View {
                 renameDraft = tab.customTitle ?? tab.displayTitle
                 renamingTab = tab
             }
+            Button {
+                workspace.regenerateSessionTitle(for: tab.id)
+            } label: {
+                if tab.focusedSession.isGeneratingSessionTitle {
+                    Label("正在生成会话标题…", systemImage: "hourglass")
+                } else if let customTitle = tab.customTitle,
+                          !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Label("AI 生成并替换名称", systemImage: "sparkles")
+                } else {
+                    Label("AI 重新生成标题", systemImage: "sparkles")
+                }
+            }
+            .disabled(tab.focusedSession.isGeneratingSessionTitle)
             Button("复制会话") {
                 workspace.duplicateTab(tab.id)
             }
@@ -705,6 +926,23 @@ private struct WorkspaceSessionSidebar: View {
             }
             .padding(12)
         }
+        .draggable(tab.id.uuidString)
+        .dropDestination(for: String.self) { droppedIDs, location in
+            guard let rawID = droppedIDs.first,
+                  let draggedID = UUID(uuidString: rawID) else {
+                return false
+            }
+            workspace.reorderTab(draggedID, relativeTo: tab.id, after: location.y > 17)
+            dropTargetTabID = nil
+            return true
+        } isTargeted: { isTargeted in
+            if isTargeted {
+                dropTargetTabID = tab.id
+            } else if dropTargetTabID == tab.id {
+                dropTargetTabID = nil
+            }
+        }
+        .help("拖动到列表可排序；拖到终端窗格可分屏")
     }
 
     private func saveTitle(_ tab: TerminalTab) {
@@ -849,7 +1087,10 @@ private struct SplitNodeContainerView: View {
     let onFocusPane: (UUID) -> Void
     let onToggleZoom: () -> Void
     let onClosePane: (UUID) -> Void
+    let onMoveTabIntoSplit: (UUID, UUID, SplitAxis, Bool) -> Bool
     let onSaveSnippet: (CommandBlock) -> Bool
+    @State private var splitRatio: CGFloat = 0.5
+    @State private var dragStartRatio: CGFloat?
 
     var body: some View {
         switch node {
@@ -867,6 +1108,7 @@ private struct SplitNodeContainerView: View {
                     onClosePane(session.id)
                 },
                 onFocused: { onFocusPane(session.id) },
+                onMoveTabIntoSplit: onMoveTabIntoSplit,
                 onSaveSnippet: onSaveSnippet
             )
             .id(session.id)
@@ -879,55 +1121,118 @@ private struct SplitNodeContainerView: View {
                     .allowsHitTesting(false)
             )
 
-        case .split(_, let axis, let first, let second):
-            if axis == .horizontal {
-                HSplitView {
-                    SplitNodeContainerView(
-                        node: first,
-                        focusedPaneID: focusedPaneID,
-                        paneCount: paneCount,
-                        isPaneZoomed: isPaneZoomed,
-                        onFocusPane: onFocusPane,
-                        onToggleZoom: onToggleZoom,
-                        onClosePane: onClosePane,
-                        onSaveSnippet: onSaveSnippet
-                    )
-                    SplitNodeContainerView(
-                        node: second,
-                        focusedPaneID: focusedPaneID,
-                        paneCount: paneCount,
-                        isPaneZoomed: isPaneZoomed,
-                        onFocusPane: onFocusPane,
-                        onToggleZoom: onToggleZoom,
-                        onClosePane: onClosePane,
-                        onSaveSnippet: onSaveSnippet
-                    )
+        case .split(let id, let axis, let first, let second):
+            GeometryReader { geometry in
+                let isHorizontal = axis == .horizontal
+                let dividerExtent: CGFloat = 12
+                let availableExtent = max(
+                    1,
+                    (isHorizontal ? geometry.size.width : geometry.size.height) - dividerExtent
+                )
+                let minimumPaneExtent = min(180, availableExtent / 2)
+                let firstExtent = min(
+                    max(availableExtent * splitRatio, minimumPaneExtent),
+                    availableExtent - minimumPaneExtent
+                )
+
+                Group {
+                    if isHorizontal {
+                        HStack(spacing: 0) {
+                            splitChild(first)
+                                .frame(width: firstExtent)
+                                .frame(maxHeight: .infinity)
+                            resizeHandle(axis: axis, availableExtent: availableExtent)
+                            splitChild(second)
+                                .frame(width: availableExtent - firstExtent)
+                                .frame(maxHeight: .infinity)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            splitChild(first)
+                                .frame(height: firstExtent)
+                                .frame(maxWidth: .infinity)
+                            resizeHandle(axis: axis, availableExtent: availableExtent)
+                            splitChild(second)
+                                .frame(height: availableExtent - firstExtent)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
                 }
-            } else {
-                VSplitView {
-                    SplitNodeContainerView(
-                        node: first,
-                        focusedPaneID: focusedPaneID,
-                        paneCount: paneCount,
-                        isPaneZoomed: isPaneZoomed,
-                        onFocusPane: onFocusPane,
-                        onToggleZoom: onToggleZoom,
-                        onClosePane: onClosePane,
-                        onSaveSnippet: onSaveSnippet
-                    )
-                    SplitNodeContainerView(
-                        node: second,
-                        focusedPaneID: focusedPaneID,
-                        paneCount: paneCount,
-                        isPaneZoomed: isPaneZoomed,
-                        onFocusPane: onFocusPane,
-                        onToggleZoom: onToggleZoom,
-                        onClosePane: onClosePane,
-                        onSaveSnippet: onSaveSnippet
-                    )
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(id)
             }
         }
+    }
+
+    private func splitChild(_ child: SplitNode) -> some View {
+        SplitNodeContainerView(
+            node: child,
+            focusedPaneID: focusedPaneID,
+            paneCount: paneCount,
+            isPaneZoomed: isPaneZoomed,
+            onFocusPane: onFocusPane,
+            onToggleZoom: onToggleZoom,
+            onClosePane: onClosePane,
+            onMoveTabIntoSplit: onMoveTabIntoSplit,
+            onSaveSnippet: onSaveSnippet
+        )
+        .id(child.id)
+    }
+
+    private func resizeHandle(axis: SplitAxis, availableExtent: CGFloat) -> some View {
+        SplitPaneResizeHandle(
+            axis: axis,
+            onDragChanged: { translation in
+                if dragStartRatio == nil {
+                    dragStartRatio = splitRatio
+                }
+                let baseRatio = dragStartRatio ?? splitRatio
+                let ratioDelta = translation / availableExtent
+                splitRatio = min(0.88, max(0.12, baseRatio + ratioDelta))
+            },
+            onDragEnded: {
+                dragStartRatio = nil
+            }
+        )
+    }
+}
+
+private struct SplitPaneResizeHandle: View {
+    let axis: SplitAxis
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        let isHorizontal = axis == .horizontal
+        ZStack {
+            Rectangle()
+                .fill(isHovering ? Color.accentColor.opacity(0.13) : Color.clear)
+            Capsule()
+                .fill(isHovering ? Color.accentColor : Color.secondary.opacity(0.5))
+                .frame(width: isHorizontal ? 3 : 30, height: isHorizontal ? 30 : 3)
+        }
+        .frame(width: isHorizontal ? 12 : nil, height: isHorizontal ? nil : 12)
+        .frame(maxWidth: isHorizontal ? nil : .infinity, maxHeight: isHorizontal ? .infinity : nil)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    onDragChanged(isHorizontal ? value.translation.width : value.translation.height)
+                }
+                .onEnded { _ in onDragEnded() }
+        )
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering {
+                (isHorizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+        .help(isHorizontal ? "拖动调整左右窗格宽度" : "拖动调整上下窗格高度")
+        .accessibilityLabel(isHorizontal ? "调整左右分屏宽度" : "调整上下分屏高度")
+        .animation(.easeOut(duration: 0.12), value: isHovering)
     }
 }
 
@@ -939,9 +1244,12 @@ private struct TerminalPaneContainerView: View {
     let onToggleZoom: () -> Void
     let onClosePane: () -> Void
     let onFocused: () -> Void
+    let onMoveTabIntoSplit: (UUID, UUID, SplitAxis, Bool) -> Bool
     let onSaveSnippet: (CommandBlock) -> Bool
+    @State private var isSessionSplitDropTargeted = false
 
     var body: some View {
+        GeometryReader { geometry in
         VStack(spacing: 0) {
             if paneCount > 1 {
                 paneMiniHeader
@@ -950,34 +1258,37 @@ private struct TerminalPaneContainerView: View {
 
             ZStack(alignment: .topTrailing) {
             // Raw PTY canvas (automatically active for SSH / JumpServer / password / TUI / Classic mode)
-            VStack(spacing: 0) {
-                if session.shouldShowRawTerminal, let promptBannerKind = session.detectedBastionPrompt {
-                    BastionSmartBanner(session: session, kind: promptBannerKind)
-                }
+            if session.shouldShowRawTerminal {
+                Group {
+                    if shouldShowRawAIPanel {
+                        if geometry.size.width >= 640 {
+                            HSplitView {
+                                rawTerminalContent
+                                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
 
-                if session.isRawCommandOverlayOpen {
-                    HSplitView {
-                        rawTerminalCanvas
-                            .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                                rawAIConversationPanel
+                                    .frame(minWidth: 280, idealWidth: 350, maxWidth: 480, maxHeight: .infinity)
+                            }
+                        } else {
+                            ZStack(alignment: .topTrailing) {
+                                rawTerminalContent
 
-                        RawScreenAIPanel(session: session)
-                            .frame(minWidth: 280, idealWidth: 370, maxWidth: 520, maxHeight: .infinity)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                                rawAIConversationPanel
+                                    .frame(
+                                        width: min(460, max(0, geometry.size.width - 20)),
+                                        height: min(520, max(0, geometry.size.height * 0.56))
+                                    )
+                                    .padding(10)
+                            }
+                        }
+                    } else {
+                        rawTerminalContent
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
-                } else {
-                    rawTerminalCanvas
                 }
-
-                Divider().opacity(0.15)
-                rawModeBottomBar
+                .transition(.opacity)
             }
-            .opacity(session.shouldShowRawTerminal ? 1 : 0)
-            .allowsHitTesting(session.shouldShowRawTerminal)
-            .animation(.easeInOut(duration: 0.18), value: session.isRawCommandOverlayOpen)
 
-            if !session.shouldShowRawTerminal {
+            if session.shouldShowUnifiedTimeline {
                 VStack(spacing: 0) {
                     BlockFeedView(session: session, onSaveSnippet: onSaveSnippet)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -994,6 +1305,7 @@ private struct TerminalPaneContainerView: View {
                         onFocused: onFocused
                     )
                 }
+                .transition(.opacity)
             }
 
             if session.isSearchBarOpen {
@@ -1003,6 +1315,94 @@ private struct TerminalPaneContainerView: View {
             }
         }
         }
+        .animation(.easeInOut(duration: 0.18), value: session.shouldShowUnifiedTimeline)
+        .animation(.easeInOut(duration: 0.18), value: shouldShowRawAIPanel)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            // Keep the remote PTY alive while the AI conversation is visible beside it.
+            session.startIfNeeded()
+        }
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { droppedIDs, location in
+            guard let rawID = droppedIDs.first,
+                  let sourceTabID = UUID(uuidString: rawID) else {
+                return false
+            }
+
+            let width = max(1, geometry.size.width)
+            let height = max(1, geometry.size.height)
+            let horizontalEdgeDistance = min(location.x, width - location.x) / width
+            let verticalEdgeDistance = min(location.y, height - location.y) / height
+
+            if horizontalEdgeDistance <= verticalEdgeDistance {
+                return onMoveTabIntoSplit(
+                    sourceTabID,
+                    session.id,
+                    .horizontal,
+                    location.x < width / 2
+                )
+            }
+            return onMoveTabIntoSplit(
+                sourceTabID,
+                session.id,
+                .vertical,
+                location.y < height / 2
+            )
+        } isTargeted: { isTargeted in
+            isSessionSplitDropTargeted = isTargeted
+        }
+        .overlay {
+            if isSessionSplitDropTargeted {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.accentColor.opacity(0.09))
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.accentColor.opacity(0.85), style: StrokeStyle(lineWidth: 2, dash: [7, 4]))
+                    VStack(spacing: 5) {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.system(size: 19, weight: .medium))
+                        Text("放开会话以分屏")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("靠近左右或上下边缘决定方向")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .padding(6)
+                .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeInOut(duration: 0.12), value: isSessionSplitDropTargeted)
+        }
+    }
+
+    private var shouldShowRawAIPanel: Bool {
+        session.isRawCommandOverlayOpen
+            && !session.blockStore.isAlternateScreenActive
+            && session.detectedBastionPrompt == nil
+    }
+
+    private var rawTerminalContent: some View {
+        VStack(spacing: 0) {
+            if let promptBannerKind = session.detectedBastionPrompt {
+                BastionSmartBanner(session: session, kind: promptBannerKind)
+            }
+
+            rawTerminalCanvas
+
+        }
+    }
+
+    private var rawAIConversationPanel: some View {
+        RawScreenAIPanel(session: session, showsInput: true)
+            .clipShape(RoundedRectangle(cornerRadius: 11))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11)
+                    .stroke(Color.accentColor.opacity(0.42), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
     }
 
     private var rawTerminalCanvas: some View {
@@ -1088,59 +1488,6 @@ private struct TerminalPaneContainerView: View {
         return dir
     }
 
-    private var rawModeBottomBar: some View {
-        let theme = session.settings.activeTheme
-        return HStack(spacing: 8) {
-            Button {
-                session.toggleInputAIMode()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: session.isRawCommandOverlayOpen ? "sparkles" : "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(session.isRawCommandOverlayOpen ? "AI" : "Shell")
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
-                .background(
-                    (session.isRawCommandOverlayOpen ? Color.blue : Color.green).opacity(0.16),
-                    in: Capsule()
-                )
-                .foregroundStyle(session.isRawCommandOverlayOpen ? Color.blue : Color.green)
-            }
-            .buttonStyle(.plain)
-            .help("开启 / 收起远程屏幕 AI 助手 (⌘K)")
-
-            Button {
-                session.rawAIError = nil
-                session.isRawCommandOverlayOpen = true
-            } label: {
-                HStack(spacing: 6) {
-                    Text(session.isRawCommandOverlayOpen
-                         ? "AI 已开启：可在右侧基于当前远程屏幕提问或执行诊断…"
-                         : "点击此处或按 ⌘K 基于当前远程/堡垒机屏幕问 AI…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(session.isRawCommandOverlayOpen ? .blue : .secondary)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if let profile = session.activeBastionProfile {
-                Text("SSH · \(profile.name.isEmpty ? profile.host : profile.name)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.green)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.green.opacity(0.12), in: Capsule())
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .background(Color(red: theme.surface.r, green: theme.surface.g, blue: theme.surface.b, opacity: 0.72))
-    }
 }
 
 private struct BastionSmartBanner: View {
@@ -1224,8 +1571,10 @@ private struct BastionSmartBanner: View {
 
 private struct RawScreenAIPanel: View {
     @Bindable var session: TerminalSessionController
+    let showsInput: Bool
     @FocusState private var isPromptFocused: Bool
     @State private var copiedConversationRecently = false
+    @State private var expandedAgentResultIDs: Set<UUID> = []
 
     private var activeTheme: TerminalTheme { session.settings.activeTheme }
     private var themeSurface: Color { color(from: activeTheme.surface) }
@@ -1239,18 +1588,9 @@ private struct RawScreenAIPanel: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(themeAccent)
-                Text("远程 AI")
+                Text("AI 对话")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(themeAccent)
-
-                Text(session.settings.modelName)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(themeMutedForeground)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(themeBackground.opacity(0.72), in: Capsule())
 
                 if session.lastRedactionCount > 0 {
                     Label("已脱敏 \(session.lastRedactionCount) 处", systemImage: "lock.shield")
@@ -1301,6 +1641,65 @@ private struct RawScreenAIPanel: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
+                            if !session.archivedRawConversations.isEmpty {
+                                DisclosureGroup {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(session.archivedRawConversations) { conversation in
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack(spacing: 7) {
+                                                    Image(systemName: "clock.arrow.circlepath")
+                                                        .font(.system(size: 9.5, weight: .semibold))
+                                                        .foregroundStyle(themeAccent)
+                                                    Text(conversation.title)
+                                                        .font(.system(size: 11, weight: .medium))
+                                                        .lineLimit(1)
+                                                        .foregroundStyle(themeForeground)
+                                                    Spacer(minLength: 4)
+                                                    Text(Self.archivedConversationTimeLabel(conversation.endedAt))
+                                                        .font(.system(size: 9.5, design: .monospaced))
+                                                        .foregroundStyle(themeMutedForeground)
+                                                }
+
+                                                Text(conversation.turns
+                                                    .last(where: { $0.role == "assistant" })?.text ?? "")
+                                                    .font(.system(size: 11))
+                                                    .lineLimit(2)
+                                                    .foregroundStyle(themeMutedForeground)
+                                                    .fixedSize(horizontal: false, vertical: true)
+
+                                                Button("恢复查看") {
+                                                    session.rawConversation = conversation.turns
+                                                    session.isRawCommandOverlayOpen = true
+                                                }
+                                                .font(.system(size: 10, weight: .medium))
+                                                .buttonStyle(.plain)
+                                                .foregroundStyle(themeAccent)
+                                                .padding(.top, 1)
+                                            }
+                                            .padding(9)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(themeBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .stroke(themeForeground.opacity(0.10), lineWidth: 0.8)
+                                            )
+                                        }
+                                    }
+                                } label: {
+                                    Label(
+                                        "历史 AI 会话 (\(session.archivedRawConversations.count))",
+                                        systemImage: "archivebox"
+                                    )
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(themeMutedForeground)
+                                }
+                                .padding(9)
+                                .background(themeBackground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(themeForeground.opacity(0.10), lineWidth: 0.8)
+                                )
+                            }
                             ForEach(session.rawConversation) { turn in
                                 if turn.role == "user" {
                                     HStack {
@@ -1321,6 +1720,9 @@ private struct RawScreenAIPanel: View {
                                         .frame(maxWidth: 640, alignment: .trailing)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .id(turn.id)
+                                } else if turn.role == "tool" {
+                                    agentExecutionResultCard(turn.text)
                                     .id(turn.id)
                                 } else {
                                     let replyText = turn.text
@@ -1345,12 +1747,16 @@ private struct RawScreenAIPanel: View {
                                                     Spacer(minLength: 0)
                                                 }
                                             } else {
-                                                Text(markdownReply(replyText))
-                                                    .font(.system(size: 13))
-                                                    .lineSpacing(3)
-                                                    .foregroundStyle(themeForeground)
-                                                    .textSelection(.enabled)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                AIConversationResponseView(
+                                                    text: replyTextOmittingSuggestedCommand(replyText, command: cmd),
+                                                    isStreaming: session.isGeneratingRawAI,
+                                                    foreground: themeForeground,
+                                                    mutedForeground: themeMutedForeground,
+                                                    accent: themeAccent,
+                                                    codeSurface: commandSurface,
+                                                    onCopy: copyToPasteboard,
+                                                    onRun: runRawAICommand
+                                                )
                                             }
                                         }
                                         .padding(12)
@@ -1371,14 +1777,29 @@ private struct RawScreenAIPanel: View {
                                                             Text("建议命令")
                                                                 .font(.system(size: 10, weight: .semibold))
                                                             Spacer()
+                                                            if cmd.count > 120 {
+                                                                Text("横向滚动查看完整命令")
+                                                                    .font(.system(size: 9.5))
+                                                                    .foregroundStyle(themeMutedForeground)
+                                                            }
                                                         }
                                                         .foregroundStyle(themeMutedForeground)
 
-                                                        Text(cmd)
-                                                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                                            .foregroundStyle(activeTheme.isDark ? Color.green : Color(red: 0.06, green: 0.43, blue: 0.20))
-                                                            .textSelection(.enabled)
-                                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                                        ScrollView([.horizontal, .vertical]) {
+                                                            Text(cmd)
+                                                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                                                .foregroundStyle(activeTheme.isDark ? Color.green : Color(red: 0.06, green: 0.43, blue: 0.20))
+                                                                .textSelection(.enabled)
+                                                                .fixedSize(horizontal: true, vertical: true)
+                                                                .padding(.horizontal, 8)
+                                                                .padding(.vertical, 7)
+                                                        }
+                                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                                        .frame(height: suggestedCommandPreviewHeight(cmd))
+                                                        .background(
+                                                            (activeTheme.isDark ? Color.black : Color.white).opacity(0.34),
+                                                            in: RoundedRectangle(cornerRadius: 6)
+                                                        )
 
                                                         HStack(spacing: 8) {
                                                             Button("复制命令") {
@@ -1394,8 +1815,8 @@ private struct RawScreenAIPanel: View {
                                                             .controlSize(.mini)
 
                                                             Button("直接执行") {
-                                                                if let approved = approvedAICommandIfNeeded(cmd, canNormalizeReadOnlyCommand: false) {
-                                                                    session.typeRawGeneratedCommand(command: approved, execute: true)
+                                                                if let approved = approvedAICommandIfNeeded(cmd) {
+                                                                    session.typeRawGeneratedCommand(command: approved.command, execute: true)
                                                                 }
                                                             }
                                                             .buttonStyle(.borderedProminent)
@@ -1437,7 +1858,7 @@ private struct RawScreenAIPanel: View {
                         }
                     }
                 }
-            } else if session.rawAIPromptText.isEmpty && !session.isGeneratingRawAI && session.rawAIError == nil {
+            } else if showsInput && session.rawAIPromptText.isEmpty && !session.isGeneratingRawAI && session.rawAIError == nil {
                 VStack(spacing: 11) {
                     Spacer(minLength: 12)
 
@@ -1495,6 +1916,7 @@ private struct RawScreenAIPanel: View {
                     .textSelection(.enabled)
             }
 
+            if showsInput {
             HStack(spacing: 8) {
                 TextField(
                     session.rawConversation.isEmpty
@@ -1532,6 +1954,59 @@ private struct RawScreenAIPanel: View {
                     .disabled(session.rawAIPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+
+            HStack(spacing: 7) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(themeAccent)
+                Text("模型")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(themeMutedForeground)
+
+                Menu {
+                    Section("选择模型") {
+                        ForEach(session.settings.selectableModelIDs, id: \.self) { modelID in
+                            Button {
+                                session.settings.modelName = modelID
+                            } label: {
+                                if session.settings.modelName == modelID {
+                                    Label(modelID, systemImage: "checkmark")
+                                } else {
+                                    Text(modelID)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(session.settings.modelName)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(themeForeground)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(themeBackground, in: Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("切换远程 AI 助手使用的模型")
+
+                Toggle("自动操作", isOn: Binding(
+                    get: { session.settings.autoOperateInAgent },
+                    set: { session.settings.autoOperateInAgent = $0 }
+                ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .help("仅在当前消息明确要求操作时自动执行，最多 12 步；普通提问只自动运行白名单只读命令，删除、清理、截断、写文件和服务重启均需你确认。")
+
+                Spacer(minLength: 0)
+            }
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1542,7 +2017,7 @@ private struct RawScreenAIPanel: View {
                 .frame(width: 1)
         }
         .onAppear {
-            isPromptFocused = true
+            if showsInput { isPromptFocused = true }
         }
         .onKeyPress(.escape) {
             session.isRawCommandOverlayOpen = false
@@ -1552,6 +2027,56 @@ private struct RawScreenAIPanel: View {
 
     private func color(from rgba: TerminalColor.RGBA) -> Color {
         Color(red: rgba.r, green: rgba.g, blue: rgba.b, opacity: rgba.a)
+    }
+
+    private static func archivedConversationTimeLabel(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    @ViewBuilder
+    private func agentExecutionResultCard(_ text: String) -> some View {
+        if let result = RawAgentExecutionResult.parse(text) {
+            RawAgentExecutionResultCard(
+                result: result,
+                foreground: themeForeground,
+                mutedForeground: themeMutedForeground,
+                background: themeBackground,
+                surface: commandSurface,
+                onCopy: copyToPasteboard
+            )
+        } else {
+            Text(markdownReply(text))
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(themeForeground)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(commandSurface, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func replyTextOmittingSuggestedCommand(_ text: String, command: String?) -> String {
+        guard let command, command.count >= 120,
+              let commandRange = text.range(of: command) else {
+            return text
+        }
+
+        let replacement = "完整命令已放在下方的「建议命令」区域。"
+        let prefixRange = text.startIndex..<commandRange.lowerBound
+        if let openingFence = text.range(of: "```", options: .backwards, range: prefixRange),
+           let closingFence = text.range(of: "```", range: commandRange.upperBound..<text.endIndex) {
+            return text.replacingCharacters(in: openingFence.lowerBound..<closingFence.upperBound, with: "\n\(replacement)\n")
+        }
+        return text.replacingOccurrences(of: command, with: replacement)
+    }
+
+    private func suggestedCommandPreviewHeight(_ command: String) -> CGFloat {
+        let lineCount = command.reduce(into: 1) { count, character in
+            if character.isNewline { count += 1 }
+        }
+        return min(112, max(36, CGFloat(lineCount) * 17 + 14))
     }
 
     private var userMessageSurface: Color {
@@ -1579,13 +2104,21 @@ private struct RawScreenAIPanel: View {
     }
 
     private func copyToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        ClipboardText.write(text)
+    }
+
+    private func runRawAICommand(_ command: String) {
+        guard let approved = approvedAICommandIfNeeded(command) else { return }
+        session.typeRawGeneratedCommand(command: approved.command, execute: true)
+        RuntimeLog.info("ai.command.card_dispatched", fields: [
+            "command_length": String(approved.command.count)
+        ])
     }
 
     private func markdownReply(_ text: String) -> AttributedString {
         guard !session.isGeneratingRawAI else { return AttributedString(text) }
-        return (try? AttributedString(markdown: text)) ?? AttributedString(text)
+        let readableText = AIReplyMarkdownFormatter.format(text)
+        return (try? AttributedString(markdown: readableText)) ?? AttributedString(readableText)
     }
 
     private func copyReplyButton(_ replyText: String) -> some View {
@@ -1598,6 +2131,654 @@ private struct RawScreenAIPanel: View {
         .buttonStyle(.bordered)
         .controlSize(.mini)
         .help("复制此回复")
+    }
+}
+
+private struct AIConversationResponseSegment: Identifiable {
+    enum Kind {
+        case paragraph
+        case command
+        case code
+    }
+
+    let id: Int
+    let kind: Kind
+    let text: String
+    let language: String
+}
+
+private enum AIConversationResponseFormatter {
+    private static let shellCommands: Set<String> = [
+        "apt", "awk", "bash", "brew", "cat", "chmod", "chown", "command", "cp", "curl", "cut",
+        "df", "diff", "dirname", "dmesg", "docker", "du", "echo", "env", "export", "fd", "find",
+        "free", "git", "grep", "head", "helm", "hostname", "id", "ip", "journalctl", "jq", "kill",
+        "kubectl", "launchctl", "less", "ln", "ls", "lsblk", "lsof", "make", "mkdir", "mount",
+        "mv", "nc", "netstat", "nice", "nohup", "npm", "npx", "op", "openssl", "passwd", "pgrep",
+        "pip", "podman", "printf", "ps", "pwd", "python", "python3", "readlink", "rg", "rm", "rmdir",
+        "rpm", "rsync", "ruby", "scp", "sed", "sh", "sleep", "sort", "sftp", "ss", "ssh", "stat",
+        "sudo", "systemctl", "tail", "tar", "tee", "test", "timeout", "top", "touch", "uname", "uptime",
+        "vim", "wc", "wget", "which", "whoami", "xargs", "yarn", "zsh"
+    ]
+
+    static func segments(in source: String) -> [AIConversationResponseSegment] {
+        let lines = source
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        var result: [AIConversationResponseSegment] = []
+        var proseLines: [String] = []
+        var codeLines: [String] = []
+        var codeLanguage = ""
+        var inFence = false
+
+        func append(_ kind: AIConversationResponseSegment.Kind, _ value: String, language: String = "") {
+            let text = value.trimmingCharacters(in: .newlines)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            result.append(AIConversationResponseSegment(
+                id: result.count,
+                kind: kind,
+                text: text,
+                language: language
+            ))
+        }
+
+        func flushProse() {
+            guard !proseLines.isEmpty else { return }
+            append(.paragraph, proseLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines))
+            proseLines.removeAll(keepingCapacity: true)
+        }
+
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
+                if inFence {
+                    let code = codeLines.joined(separator: "\n")
+                    let isShell = isShellLanguage(codeLanguage) || (codeLanguage.isEmpty && looksLikeShellCommand(code))
+                    append(isShell ? .command : .code, code, language: codeLanguage)
+                    codeLines.removeAll(keepingCapacity: true)
+                    codeLanguage = ""
+                    inFence = false
+                } else {
+                    flushProse()
+                    codeLanguage = String(trimmed.dropFirst(3))
+                        .split(whereSeparator: \.isWhitespace)
+                        .first.map(String.init)?.lowercased() ?? ""
+                    inFence = true
+                }
+                index += 1
+                continue
+            }
+
+            if inFence {
+                codeLines.append(line)
+                index += 1
+                continue
+            }
+
+            guard !trimmed.isEmpty else {
+                flushProse()
+                index += 1
+                continue
+            }
+
+            if isMarkdownStructure(trimmed) {
+                flushProse()
+                if isListItem(trimmed) {
+                    var listLines = [trimmed]
+                    var next = index + 1
+                    while next < lines.count {
+                        let item = lines[next].trimmingCharacters(in: .whitespaces)
+                        guard isListItem(item) else { break }
+                        listLines.append(item)
+                        next += 1
+                    }
+                    append(.paragraph, listLines.joined(separator: "\n"))
+                    index = next
+                } else {
+                    append(.paragraph, trimmed)
+                    index += 1
+                }
+                continue
+            }
+
+            let commandLine = shellCommandLine(trimmed)
+            if let commandLine {
+                flushProse()
+                var commandLines = [commandLine]
+                var next = index + 1
+                if let terminator = heredocTerminator(in: commandLine) {
+                    while next < lines.count {
+                        let heredocLine = lines[next]
+                        commandLines.append(heredocLine)
+                        next += 1
+                        if heredocLine.trimmingCharacters(in: .whitespaces) == terminator { break }
+                    }
+                }
+                append(.command, commandLines.joined(separator: "\n"), language: "sh")
+                index = next
+                continue
+            }
+
+            if let (description, command) = splitTrailingCommand(in: trimmed) {
+                if !description.isEmpty { proseLines.append(description) }
+                flushProse()
+                append(.command, command, language: "sh")
+                index += 1
+                continue
+            }
+
+            proseLines.append(trimmed)
+            index += 1
+        }
+
+        if inFence {
+            let code = codeLines.joined(separator: "\n")
+            let isShell = isShellLanguage(codeLanguage) || (codeLanguage.isEmpty && looksLikeShellCommand(code))
+            append(isShell ? .command : .code, code, language: codeLanguage)
+        }
+        flushProse()
+        return result
+    }
+
+    private static func shellCommandLine(_ line: String) -> String? {
+        var candidate = line.trimmingCharacters(in: .whitespaces)
+        if candidate.hasPrefix("$ ") { candidate = String(candidate.dropFirst(2)) }
+        if candidate.hasPrefix("❯ ") { candidate = String(candidate.dropFirst(2)) }
+        if candidate.first == "`", candidate.last == "`", candidate.count > 1 {
+            candidate = String(candidate.dropFirst().dropLast())
+        }
+        guard looksLikeShellCommand(candidate) else { return nil }
+        return candidate
+    }
+
+    private static func looksLikeShellCommand(_ text: String) -> Bool {
+        guard let firstLine = text.components(separatedBy: .newlines).first else { return false }
+        let trimmed = firstLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix(">") else { return false }
+        guard let token = trimmed.split(whereSeparator: \.isWhitespace).first else { return false }
+        let executable = token.split(separator: "/").last.map(String.init) ?? String(token)
+        return shellCommands.contains(executable.lowercased())
+    }
+
+    private static func splitTrailingCommand(in line: String) -> (String, String)? {
+        let separator = line.range(of: "：", options: .backwards) ?? line.range(of: ":", options: .backwards)
+        guard let separator else { return nil }
+        let description = String(line[..<separator.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var command = String(line[separator.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        command = command.trimmingCharacters(in: CharacterSet(charactersIn: "`。，；"))
+        guard looksLikeShellCommand(command) else { return nil }
+        return (description, command)
+    }
+
+    private static func heredocTerminator(in command: String) -> String? {
+        guard let marker = command.range(of: "<<") else { return nil }
+        var remainder = command[marker.upperBound...].trimmingCharacters(in: .whitespaces)
+        if remainder.hasPrefix("-") { remainder = String(remainder.dropFirst().drop(while: \.isWhitespace)) }
+        guard let word = remainder.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let terminator = word.trimmingCharacters(in: CharacterSet(charactersIn: "'\"`"))
+        return terminator.isEmpty ? nil : terminator
+    }
+
+    private static func isShellLanguage(_ language: String) -> Bool {
+        ["sh", "shell", "bash", "zsh", "fish", "console", "terminal"].contains(language)
+    }
+
+    private static func isMarkdownStructure(_ line: String) -> Bool {
+        line.hasPrefix("#") || line.hasPrefix("> ") || isListItem(line)
+    }
+
+    private static func isListItem(_ line: String) -> Bool {
+        ["- ", "* ", "+ ", "• ", "1) ", "2) ", "3) ", "4) ", "5) ", "6) ", "7) ", "8) ", "9) "]
+            .contains(where: line.hasPrefix)
+            || (line.range(of: #"^\d+\.\s"#, options: .regularExpression) != nil)
+    }
+}
+
+private struct AIConversationResponseView: View {
+    let text: String
+    let isStreaming: Bool
+    let foreground: Color
+    let mutedForeground: Color
+    let accent: Color
+    let codeSurface: Color
+    let onCopy: (String) -> Void
+    let onRun: (String) -> Void
+
+    @State private var copiedSegmentID: Int?
+
+    var body: some View {
+        Group {
+            if isStreaming {
+                Text(text)
+                    .lineSpacing(5)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 11) {
+                    ForEach(AIConversationResponseFormatter.segments(in: text)) { segment in
+                        switch segment.kind {
+                        case .paragraph:
+                            let markdown = (try? AttributedString(markdown: segment.text)) ?? AttributedString(segment.text)
+                            Text(markdown)
+                                .lineSpacing(5)
+                                .foregroundStyle(foreground)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        case .command, .code:
+                            codeCard(segment)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func codeCard(_ segment: AIConversationResponseSegment) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: segment.kind == .command ? "terminal.fill" : "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(segment.kind == .command ? Color.green : accent)
+                Text(segment.kind == .command ? "命令" : (segment.language.isEmpty ? "代码" : segment.language.uppercased()))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(mutedForeground)
+                Spacer(minLength: 8)
+                if segment.kind == .command {
+                    Button {
+                        onRun(segment.text)
+                    } label: {
+                        Label("执行", systemImage: "play.fill")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.green)
+                    .help("直接执行这条命令")
+                }
+
+                Button {
+                    onCopy(segment.text)
+                    copiedSegmentID = segment.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        if copiedSegmentID == segment.id { copiedSegmentID = nil }
+                    }
+                } label: {
+                    Label(copiedSegmentID == segment.id ? "已复制" : "复制", systemImage: copiedSegmentID == segment.id ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(copiedSegmentID == segment.id ? Color.green : accent)
+                .help(segment.kind == .command ? "复制这条命令" : "复制这段代码")
+            }
+
+            ScrollView([.horizontal, .vertical]) {
+                Text(segment.text)
+                    .font(.system(size: 12.3, weight: .medium, design: .monospaced))
+                    .foregroundStyle(segment.kind == .command ? Color.green : foreground)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: codePreviewHeight(segment.text))
+            .background(codeSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 7))
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(codeSurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(foreground.opacity(0.10), lineWidth: 0.8))
+    }
+
+    private func codePreviewHeight(_ code: String) -> CGFloat {
+        let lineCount = max(1, code.components(separatedBy: .newlines).count)
+        return min(260, max(34, CGFloat(lineCount) * 17 + 14))
+    }
+}
+
+private struct RawAgentExecutionResult: Equatable {
+    let command: String
+    let status: String
+    let exitCode: String
+    let output: String
+
+    static func parse(_ text: String) -> RawAgentExecutionResult? {
+        let lines = text.components(separatedBy: "\n")
+        guard let firstLine = lines.first, firstLine.hasPrefix("命令："),
+              let statusIndex = lines.firstIndex(where: { $0.hasPrefix("结果状态：") }),
+              let exitCodeIndex = lines.firstIndex(where: { $0.hasPrefix("退出码：") }),
+              let outputIndex = lines.firstIndex(of: "终端输出："),
+              statusIndex > 0, exitCodeIndex == statusIndex + 1, outputIndex == exitCodeIndex + 1 else {
+            return nil
+        }
+
+        let commandLines = [String(firstLine.dropFirst("命令：".count))] + Array(lines[1..<statusIndex])
+        var outputLines = Array(lines.dropFirst(outputIndex + 1))
+        if outputLines.last == "请依据输出继续完成用户目标，不要重复执行这条命令。" {
+            outputLines.removeLast()
+        }
+
+        let command = commandLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return nil }
+
+        return RawAgentExecutionResult(
+            command: command,
+            status: String(lines[statusIndex].dropFirst("结果状态：".count)),
+            exitCode: String(lines[exitCodeIndex].dropFirst("退出码：".count)),
+            output: outputLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+}
+
+private struct RawAgentExecutionResultCard: View {
+    let result: RawAgentExecutionResult
+    let foreground: Color
+    let mutedForeground: Color
+    let background: Color
+    let surface: Color
+    let onCopy: (String) -> Void
+
+    @State private var isExpanded = false
+
+    private var outputLineCount: Int {
+        result.output.isEmpty ? 0 : outputLines.count
+    }
+
+    private var outputLines: [String] {
+        result.output.components(separatedBy: .newlines)
+    }
+
+    private var canExpandOutput: Bool {
+        result.output.count > 360 || outputLineCount > 7
+    }
+
+    private var visibleOutputLines: ArraySlice<String> {
+        guard canExpandOutput, !isExpanded else { return outputLines[...] }
+        return outputLines.prefix(7)
+    }
+
+    private var statusColor: Color {
+        result.status == "已返回" ? .green : .orange
+    }
+
+    private var exitCodeColor: Color {
+        switch result.exitCode {
+        case "0": .green
+        case "未知": mutedForeground
+        default: .red
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.green)
+                Text("命令执行")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(foreground)
+                Spacer(minLength: 4)
+                Text(result.status)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(statusColor.opacity(0.12), in: Capsule())
+                Text(result.exitCode == "未知" ? "退出未知" : "退出 \(result.exitCode)")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(exitCodeColor)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Label("执行命令", systemImage: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(mutedForeground)
+                    Spacer()
+                    Button {
+                        onCopy(result.command)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(mutedForeground)
+                    .help("复制命令")
+                }
+
+                ScrollView(.horizontal) {
+                    Text(result.command)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(foreground)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                }
+                .background(background, in: RoundedRectangle(cornerRadius: 7))
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Label("终端输出", systemImage: "text.alignleft")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(mutedForeground)
+                    Text("\(outputLineCount) 行")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(mutedForeground.opacity(0.85))
+                    Spacer()
+                    if !result.output.isEmpty {
+                        Button {
+                            onCopy(result.output)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(mutedForeground)
+                        .help("复制终端输出")
+                    }
+                    if canExpandOutput {
+                        Button(isExpanded ? "收起" : "展开") {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                isExpanded.toggle()
+                            }
+                        }
+                        .font(.system(size: 9.5, weight: .medium))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.blue)
+                    }
+                }
+
+                ScrollView([.horizontal, .vertical]) {
+                    if result.output.isEmpty {
+                        Text("终端未返回文本输出")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(mutedForeground)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(9)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(visibleOutputLines.enumerated()), id: \.offset) { row in
+                                HStack(spacing: 8) {
+                                    Text(String(row.offset + 1))
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(mutedForeground.opacity(0.7))
+                                        .frame(width: 22, alignment: .trailing)
+                                    Text(row.element.isEmpty ? " " : row.element)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(foreground)
+                                        .textSelection(.enabled)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    row.offset.isMultiple(of: 2) ? foreground.opacity(0.035) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 4)
+                                )
+                            }
+                        }
+                        .padding(5)
+                    }
+                }
+                .frame(maxHeight: isExpanded ? 230 : 128)
+                .background(background, in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(foreground.opacity(0.10), lineWidth: 0.8)
+        )
+    }
+}
+
+private enum AIReplyMarkdownFormatter {
+    static func format(_ text: String) -> String {
+        let lines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        var blocks: [String] = []
+        var proseLines: [String] = []
+        var codeLines: [String] = []
+        var isInsideCodeFence = false
+
+        func flushProse() {
+            guard !proseLines.isEmpty else { return }
+            let paragraph = proseLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            blocks.append(contentsOf: sentenceParagraphs(paragraph))
+            proseLines.removeAll(keepingCapacity: true)
+        }
+
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
+                if isInsideCodeFence {
+                    codeLines.append(line)
+                    blocks.append(codeLines.joined(separator: "\n"))
+                    codeLines.removeAll(keepingCapacity: true)
+                    isInsideCodeFence = false
+                } else {
+                    flushProse()
+                    codeLines = [line]
+                    isInsideCodeFence = true
+                }
+                index += 1
+                continue
+            }
+
+            if isInsideCodeFence {
+                codeLines.append(line)
+                index += 1
+                continue
+            }
+
+            if trimmed.isEmpty {
+                flushProse()
+                index += 1
+                continue
+            }
+
+            if trimmed.contains("|"), index + 1 < lines.count, isTableDivider(lines[index + 1]) {
+                flushProse()
+                let headers = tableCells(trimmed)
+                index += 2
+                var rows: [String] = []
+
+                while index < lines.count {
+                    let row = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard row.contains("|"), !row.isEmpty else { break }
+                    let cells = tableCells(row)
+                    let fields = zip(headers, cells).filter { !$0.0.isEmpty && !$0.1.isEmpty }
+                    if let title = fields.first {
+                        let details = fields.dropFirst().map { "- **\($0.0):** \($0.1)" }
+                        rows.append((["**\(title.0): \(title.1)**"] + details).joined(separator: "\n\n"))
+                    }
+                    index += 1
+                }
+
+                if !rows.isEmpty {
+                    blocks.append(rows.joined(separator: "\n\n"))
+                }
+                continue
+            }
+
+            if isStructuralLine(trimmed) {
+                flushProse()
+                blocks.append(trimmed)
+            } else {
+                proseLines.append(trimmed)
+            }
+            index += 1
+        }
+
+        if isInsideCodeFence {
+            blocks.append(codeLines.joined(separator: "\n"))
+        }
+        flushProse()
+        return blocks.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    private static func tableCells(_ line: String) -> [String] {
+        line.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "|"))
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func isTableDivider(_ line: String) -> Bool {
+        let cells = tableCells(line)
+        return !cells.isEmpty && cells.allSatisfy { cell in
+            cell.count >= 3 && cell.allSatisfy { $0 == "-" || $0 == ":" }
+        }
+    }
+
+    private static func isStructuralLine(_ line: String) -> Bool {
+        if line.hasPrefix("#") || line.hasPrefix("> ") || line == "---" { return true }
+        if ["- ", "* ", "+ ", "• ", "1) ", "2) ", "3) ", "4) ", "5) ", "6) ", "7) ", "8) ", "9) "]
+            .contains(where: line.hasPrefix) { return true }
+
+        guard let firstToken = line.split(whereSeparator: \.isWhitespace).first,
+              firstToken.hasSuffix("."), firstToken.dropLast().allSatisfy(\.isNumber) else {
+            return false
+        }
+        return true
+    }
+
+    private static func sentenceParagraphs(_ text: String) -> [String] {
+        var sentences: [String] = []
+        var current = ""
+        for character in text {
+            current.append(character)
+            if "。！？".contains(character) {
+                sentences.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
+                current = ""
+            }
+        }
+        let remainder = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !remainder.isEmpty { sentences.append(remainder) }
+        guard sentences.count > 2 else { return [text] }
+
+        return stride(from: 0, to: sentences.count, by: 2).map { start in
+            sentences[start..<min(start + 2, sentences.count)].joined(separator: " ")
+        }
     }
 }
 
@@ -1760,8 +2941,11 @@ private struct AISettingsSheet: View {
                 }
 
                 Section("终端交互策略") {
-                    Toggle("新建标签默认纯直通模式（重度 JumpServer/SSH 推荐）", isOn: $settings.defaultRawMode)
-                    Toggle("Agent 自动执行只读探测命令（最多 3 步，写入/删除仍需确认）", isOn: $settings.autoRunSafeReadOnlyInAgent)
+                    Toggle("明确操作请求时自动执行（每轮最多 12 步）", isOn: $settings.autoOperateInAgent)
+                    Toggle("未开启自动操作时运行安全只读命令", isOn: $settings.autoRunSafeReadOnlyInAgent)
+                    Text("普通提问和只读排查不会触发修改命令。明确提出操作目标后，Agent 才会自动执行非只读步骤；删除、清理、截断、写文件、sudo、服务操作、交互式程序和新的远程连接会暂停给你审核。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("AI 模型接口") {

@@ -75,6 +75,12 @@ struct ModernInputEditorView: View {
                         }
                     }
                 }
+                .frame(height: 22)
+            } else {
+                // Keep the composer from shifting when candidates arrive or disappear.
+                Color.clear
+                    .frame(height: 22)
+                    .accessibilityHidden(true)
             }
 
             if let error = session.inlineAIError {
@@ -100,7 +106,8 @@ struct ModernInputEditorView: View {
 
             // Context bar: cwd + git branch + running indicator
             HStack(spacing: 8) {
-                Text(abbreviateHome(session.blockStore.currentDirectory))
+                Text(session.activeBastionProfile.map { "SSH · \($0.name.isEmpty ? $0.host : $0.name)" }
+                     ?? (session.shouldShowRawTerminal ? "直通终端" : abbreviateHome(session.blockStore.currentDirectory)))
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color(red: theme.accent.r, green: theme.accent.g, blue: theme.accent.b))
                     .lineLimit(1)
@@ -140,118 +147,147 @@ struct ModernInputEditorView: View {
 
                 Spacer()
 
-                if session.isGeneratingInlineAI {
+                if session.isGeneratingInlineAI || session.isGeneratingRawAI {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini)
-                        Text("AI 生成中…")
+                        Text("Agent 工作中…")
                             .font(.caption2)
                             .foregroundStyle(.blue)
                     }
                 } else {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.12)) {
-                            showHistorySearch.toggle()
-                            historySearchQuery = ""
-                            historySelectedIdx = 0
-                        }
-                    } label: {
-                        Text(session.isInputAIMode ? "AI 模式 · 回车生成" : "# AI · ⇧↩ 换行 · Tab 补全 · ^R 历史")
+                    HStack(spacing: 6) {
+                        Text(session.inputText.isEmpty
+                            ? "输入 Shell 命令 · ⇧↩ 换行 · ⌘K 打开 AI 对话"
+                            : "将作为 Shell 命令执行")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(session.isInputAIMode ? Color.blue : Color.secondary)
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(1)
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.12)) {
+                                showHistorySearch.toggle()
+                                historySearchQuery = ""
+                                historySelectedIdx = 0
+                            }
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("搜索历史命令（⌃R）")
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 4)
 
             // Native multi-line NSTextView editor
-            HStack(alignment: .top, spacing: 8) {
-                Button {
-                    session.toggleInputAIMode()
-                } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 8) {
                     HStack(spacing: 4) {
-                        Image(systemName: session.isInputAIMode ? "sparkles" : "chevron.right")
+                        Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .bold))
-                        Text(session.isInputAIMode ? "AI" : "Shell")
+                        Text("Shell")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
+                    .padding(.top, 1)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 4)
-                    .background(
-                        (session.isInputAIMode ? Color.blue : Color.green).opacity(0.16),
-                        in: Capsule()
+                    .background(Color.green.opacity(0.16), in: Capsule())
+                    .foregroundStyle(Color.green)
+                    .help("输入 Shell 命令，按 ⌘K 打开右侧 AI 对话")
+
+                    CommandEditorRepresentable(
+                        session: session,
+                        text: $session.inputText,
+                        ghostSuffix: session.ghostCompletionSuffix,
+                        focusRequestRevision: session.inputEditorFocusRevision,
+                        theme: session.settings.activeTheme,
+                        fontSize: session.settings.fontSize,
+                        isFocusedPane: isFocusedPane && !session.isSearchBarOpen && !showHistorySearch,
+                        onFocused: onFocused,
+                        onSubmit: {
+                            session.submitInputEditor()
+                        },
+                        onHistoryUp: {
+                            session.navigateHistory(up: true)
+                        },
+                        onHistoryDown: {
+                            session.navigateHistory(up: false)
+                        },
+                        onTabComplete: {
+                            session.triggerTabCompletion()
+                        },
+                        onAcceptGhost: {
+                            session.acceptGhostCompletion()
+                        },
+                        onDismissCompletions: {
+                            if session.ghostCompletionSuffix != nil || !session.completionSuggestions.isEmpty {
+                                session.dismissCompletions()
+                                return true
+                            }
+                            return false
+                        },
+                        onCtrlC: {
+                            // A terminal selection must win over the usual Control+C
+                            // interrupt, even when focus returned to the composer after
+                            // dragging outside the visible viewport.
+                            if let canvas = session.terminalCanvasResponder as? TerminalCanvasNSView,
+                               canvas.hasSelectableText {
+                                canvas.copy(nil)
+                                return
+                            }
+                            if session.inputText.isEmpty || session.isCommandCurrentlyExecuting {
+                                session.sendInterrupt()
+                            } else {
+                                session.inputText = ""
+                            }
+                        },
+                        onCtrlR: {
+                            withAnimation(.easeInOut(duration: 0.12)) {
+                                showHistorySearch.toggle()
+                                historySearchQuery = session.inputText
+                                historySelectedIdx = 0
+                            }
+                        },
+                        onCtrlK: {
+                            session.isRawCommandOverlayOpen = true
+                        },
+                        onPassthroughKey: { str in
+                            // Only bypass the editor when a foreground interactive UI or
+                            // credential prompt needs immediate keystrokes. A persistent
+                            // SSH/JumpServer process can stay running at its prompt;
+                            // ordinary typing there must remain in the shared composer.
+                            let isExplicitAIPrefix = session.inputText.isEmpty && str == "#"
+                            let isCredentialPrompt = session.detectedBastionPrompt == .mfa
+                                || session.detectedBastionPrompt == .password
+                            if !isExplicitAIPrefix
+                                && session.isCommandCurrentlyExecuting
+                                && session.inputText.isEmpty
+                                && (session.blockStore.isAlternateScreenActive || isCredentialPrompt) {
+                                session.sendInput(str)
+                                return true
+                            }
+                            return false
+                        }
                     )
-                    .foregroundStyle(session.isInputAIMode ? Color.blue : Color.green)
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 1)
-                .help("点击切换 AI / Shell 模式（也可直接输入 # 或按 ⌘K）")
+                    .frame(minHeight: 24, maxHeight: 110)
 
-                CommandEditorRepresentable(
-                    text: $session.inputText,
-                    ghostSuffix: session.ghostCompletionSuffix,
-                    theme: session.settings.activeTheme,
-                    fontSize: session.settings.fontSize,
-                    isFocusedPane: isFocusedPane && !session.shouldShowRawTerminal && !session.isSearchBarOpen && !showHistorySearch,
-                    onFocused: onFocused,
-                    onSubmit: {
-                        session.submitInputEditor()
-                    },
-                    onHistoryUp: {
-                        session.navigateHistory(up: true)
-                    },
-                    onHistoryDown: {
-                        session.navigateHistory(up: false)
-                    },
-                    onTabComplete: {
-                        session.triggerTabCompletion()
-                    },
-                    onAcceptGhost: {
-                        session.acceptGhostCompletion()
-                    },
-                    onDismissCompletions: {
-                        if session.ghostCompletionSuffix != nil || !session.completionSuggestions.isEmpty {
-                            session.dismissCompletions()
-                            return true
-                        }
-                        return false
-                    },
-                    onCtrlC: {
-                        if session.inputText.isEmpty || session.isCommandCurrentlyExecuting {
-                            session.sendInterrupt()
-                        } else {
-                            session.inputText = ""
-                        }
-                    },
-                    onCtrlR: {
-                        withAnimation(.easeInOut(duration: 0.12)) {
-                            showHistorySearch.toggle()
-                            historySearchQuery = session.inputText
-                            historySelectedIdx = 0
-                        }
-                    },
-                    onPassthroughKey: { str in
-                        // If a process is actively running and input box is empty, forward raw keystrokes (e.g. y/n)
-                        if session.isCommandCurrentlyExecuting && session.inputText.isEmpty {
-                            session.sendInput(str)
-                            return true
-                        }
-                        return false
-                    }
-                )
-                .frame(minHeight: 24, maxHeight: 110)
-
-                if session.isInputAIMode {
                     Button {
                         session.submitInputEditor()
                     } label: {
-                        Label("发送", systemImage: "paperplane.fill")
-                            .font(.system(size: 11, weight: .semibold))
+                        Label(
+                            "执行",
+                            systemImage: "play.fill"
+                        )
+                        .font(.system(size: 11, weight: .semibold))
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(.green)
                     .controlSize(.small)
-                    .disabled(session.isGeneratingInlineAI)
+                    .disabled(session.isCommandCurrentlyExecuting)
                 }
+
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -262,12 +298,11 @@ struct ModernInputEditorView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
-                        session.isInputAIMode
-                            ? Color(red: theme.accent.r, green: theme.accent.g, blue: theme.accent.b, opacity: 0.75)
-                            : (theme.isDark ? Color.white : Color.black).opacity(isFocusedPane ? 0.22 : 0.10),
+                        (theme.isDark ? Color.white : Color.black).opacity(isFocusedPane ? 0.22 : 0.10),
                         lineWidth: 1
                     )
             )
+            .transaction { $0.animation = nil }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -403,20 +438,23 @@ struct ModernInputEditorView: View {
 }
 
 private struct CommandEditorRepresentable: NSViewRepresentable {
+    let session: TerminalSessionController
     @Binding var text: String
     let ghostSuffix: String?
+    let focusRequestRevision: Int
     let theme: TerminalTheme
     let fontSize: Double
     let isFocusedPane: Bool
     let onFocused: () -> Void
     let onSubmit: () -> Void
-    let onHistoryUp: () -> Void
-    let onHistoryDown: () -> Void
+    let onHistoryUp: () -> Bool
+    let onHistoryDown: () -> Bool
     let onTabComplete: () -> Void
     let onAcceptGhost: () -> Bool
     let onDismissCompletions: () -> Bool
     let onCtrlC: () -> Void
     let onCtrlR: () -> Void
+    let onCtrlK: () -> Void
     let onPassthroughKey: (String) -> Bool
 
     func makeCoordinator() -> Coordinator {
@@ -430,6 +468,7 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         let textView = CommandEditorNSTextView()
+        session.inputEditorResponder = textView
         textView.delegate = context.coordinator
         textView.coordinator = context.coordinator
         textView.drawsBackground = false
@@ -458,6 +497,7 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? CommandEditorNSTextView else { return }
+        session.inputEditorResponder = textView
         let fg = theme.foreground
         let cur = theme.cursor
         textView.font = NSFont(name: "SFMono-Regular", size: CGFloat(fontSize))
@@ -473,7 +513,18 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
             textView.ghostColor = (textView.textColor ?? .labelColor).withAlphaComponent(0.36)
             textView.needsDisplay = true
         }
-        if isFocusedPane && textView.window?.firstResponder !== textView {
+        if !isFocusedPane {
+            context.coordinator.didAutoFocus = false
+        } else if context.coordinator.lastFocusRequestRevision != focusRequestRevision {
+            context.coordinator.lastFocusRequestRevision = focusRequestRevision
+            context.coordinator.didAutoFocus = true
+            DispatchQueue.main.async {
+                if textView.window?.firstResponder !== textView {
+                    textView.window?.makeFirstResponder(textView)
+                }
+            }
+        } else if !context.coordinator.didAutoFocus {
+            context.coordinator.didAutoFocus = true
             DispatchQueue.main.async {
                 if textView.window?.firstResponder !== textView {
                     textView.window?.makeFirstResponder(textView)
@@ -484,6 +535,8 @@ private struct CommandEditorRepresentable: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CommandEditorRepresentable
+        var didAutoFocus = false
+        var lastFocusRequestRevision = 0
 
         init(_ parent: CommandEditorRepresentable) {
             self.parent = parent
@@ -558,14 +611,20 @@ private final class CommandEditorNSTextView: NSTextView {
         }
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let navigationModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        let hasNavigationModifier = !flags.intersection(navigationModifiers).isEmpty
 
-        if flags == .control, let chars = event.charactersIgnoringModifiers?.lowercased() {
+        if flags == .control || flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
             if chars == "c" {
                 coordinator?.parent.onCtrlC()
                 return
             }
             if chars == "r" {
                 coordinator?.parent.onCtrlR()
+                return
+            }
+            if chars == "k" && flags == .control {
+                coordinator?.parent.onCtrlK()
                 return
             }
         }
@@ -584,7 +643,7 @@ private final class CommandEditorNSTextView: NSTextView {
             return
         }
 
-        if event.keyCode == 124 && flags.isEmpty { // Right arrow at end accepts ghost suggestion
+        if event.keyCode == 124 && !hasNavigationModifier { // Right arrow at end accepts ghost suggestion
             let sel = selectedRange()
             if sel.length == 0 && sel.location == string.utf16.count,
                coordinator?.parent.onAcceptGhost() == true {
@@ -598,16 +657,14 @@ private final class CommandEditorNSTextView: NSTextView {
             }
         }
 
-        if event.keyCode == 126 && flags.isEmpty { // Up arrow
-            if isCursorOnFirstLine() {
-                coordinator?.parent.onHistoryUp()
+        if event.keyCode == 126 && !hasNavigationModifier { // Up arrow
+            if coordinator?.parent.onHistoryUp() == true {
                 return
             }
         }
 
-        if event.keyCode == 125 && flags.isEmpty { // Down arrow
-            if isCursorOnLastLine() {
-                coordinator?.parent.onHistoryDown()
+        if event.keyCode == 125 && !hasNavigationModifier { // Down arrow
+            if coordinator?.parent.onHistoryDown() == true {
                 return
             }
         }
@@ -621,15 +678,4 @@ private final class CommandEditorNSTextView: NSTextView {
         super.keyDown(with: event)
     }
 
-    private func isCursorOnFirstLine() -> Bool {
-        let loc = selectedRange().location
-        let prefix = (string as NSString).substring(to: min(loc, string.utf16.count))
-        return !prefix.contains("\n")
-    }
-
-    private func isCursorOnLastLine() -> Bool {
-        let loc = selectedRange().location
-        let suffix = (string as NSString).substring(from: min(loc, string.utf16.count))
-        return !suffix.contains("\n")
-    }
 }

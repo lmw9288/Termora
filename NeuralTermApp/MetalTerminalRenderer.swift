@@ -22,6 +22,47 @@ struct TerminalUniforms {
 /// High-frame-rate GPU renderer using Metal instanced quads + CoreText Glyph Atlas.
 @MainActor
 final class MetalTerminalRenderer {
+    private struct ColorPalette {
+        let theme: TerminalTheme
+        let foreground: SIMD4<Float>
+        let background: SIMD4<Float>
+        private let ansi256: [SIMD4<Float>]
+
+        init(theme: TerminalTheme) {
+            self.theme = theme
+            foreground = Self.metalColor(theme.foreground)
+            background = Self.metalColor(theme.background)
+            ansi256 = (0...255).map { index in
+                let rgba = TerminalColor.ansi256(UInt8(index)).resolveRGBA(isForeground: true, theme: theme)
+                return Self.metalColor(rgba)
+            }
+        }
+
+        func color(for terminalColor: TerminalColor) -> SIMD4<Float> {
+            switch terminalColor {
+            case .defaultForeground:
+                return foreground
+            case .defaultBackground:
+                return background
+            case .ansi16(let index):
+                return ansi256[Int(index) & 0x0F]
+            case .ansi256(let index):
+                return ansi256[Int(index)]
+            case .rgb(let red, let green, let blue):
+                return SIMD4<Float>(
+                    Float(red) / 255,
+                    Float(green) / 255,
+                    Float(blue) / 255,
+                    1
+                )
+            }
+        }
+
+        private static func metalColor(_ rgba: TerminalColor.RGBA) -> SIMD4<Float> {
+            SIMD4<Float>(Float(rgba.r), Float(rgba.g), Float(rgba.b), 1)
+        }
+    }
+
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     let pipelineState: MTLRenderPipelineState
@@ -30,6 +71,7 @@ final class MetalTerminalRenderer {
     private var instances: [TerminalQuadInstance] = []
     private var instanceBuffer: MTLBuffer?
     private var instanceBufferCapacity: Int = 0
+    private var colorPalette: ColorPalette?
 
     init?(device: MTLDevice) {
         guard let queue = device.makeCommandQueue(),
@@ -150,12 +192,21 @@ final class MetalTerminalRenderer {
         italicFont: NSFont,
         isFocused: Bool,
         markedText: String,
-        isSelected: (Int, Int) -> Bool,
-        searchHighlightColor: (Int, Int) -> SIMD4<Float>?
+        searchHighlights: TerminalSearchHighlightIndex,
+        selection: TerminalSelectionIndex,
     ) {
         guard let drawable = view.currentDrawable,
               let rpd = view.currentRenderPassDescriptor else {
             return
+        }
+
+        let palette: ColorPalette
+        if let cachedPalette = colorPalette, cachedPalette.theme == theme {
+            palette = cachedPalette
+        } else {
+            let updatedPalette = ColorPalette(theme: theme)
+            colorPalette = updatedPalette
+            palette = updatedPalette
         }
 
         let bg = theme.background
@@ -171,6 +222,17 @@ final class MetalTerminalRenderer {
         let viewportW = Float(max(1, view.bounds.width))
         let viewportH = Float(max(1, view.bounds.height))
 
+        // Paint the terminal surface itself with the opaque theme background so
+        // transparent clear color and explicit cell backgrounds blend the same way.
+        instances.append(TerminalQuadInstance(
+            origin: .zero,
+            size: SIMD2(viewportW, viewportH),
+            uvMin: .zero,
+            uvMax: .zero,
+            color: SIMD4(Float(bg.r), Float(bg.g), Float(bg.b), 1.0),
+            mode: 0
+        ))
+
         instances.removeAll(keepingCapacity: true)
 
         let visibleStartTotalRow = snap.isAlternateScreen
@@ -181,6 +243,8 @@ final class MetalTerminalRenderer {
         for (r, rowCells) in snap.visibleRows.enumerated() {
             let y = Float(paddingY + CGFloat(r) * cellHeight)
             let absoluteRow = visibleStartTotalRow + r
+            let rowMatchRange = searchHighlights.matchRange(for: absoluteRow)
+            let selectedColumns = selection.columns(for: absoluteRow, columnCount: rowCells.count)
             for (c, cell) in rowCells.enumerated() {
                 if cell.width == 0 { continue }
                 let spanCols = Float(max(1, Int(cell.width)))
@@ -188,7 +252,7 @@ final class MetalTerminalRenderer {
                 let w = spanCols * Float(cellWidth)
                 let h = Float(cellHeight)
 
-                if isSelected(r, c) {
+                if selectedColumns?.contains(c) == true {
                     let sel = theme.selection
                     instances.append(TerminalQuadInstance(
                         origin: SIMD2(x, y),
@@ -198,7 +262,9 @@ final class MetalTerminalRenderer {
                         color: SIMD4(Float(sel.r), Float(sel.g), Float(sel.b), Float(sel.a)),
                         mode: 0
                     ))
-                } else if let hl = searchHighlightColor(absoluteRow, c) {
+                } else if let rowMatchRange,
+                          let matchIndex = searchHighlights.matchIndex(at: c, in: rowMatchRange) {
+                    let hl = searchHighlights.metalColor(forMatchIndex: matchIndex)
                     instances.append(TerminalQuadInstance(
                         origin: SIMD2(x, y),
                         size: SIMD2(w, h),
@@ -211,13 +277,12 @@ final class MetalTerminalRenderer {
                     let isInverse = cell.attributes.contains(.inverse)
                     let effectiveBG = isInverse ? cell.fg : cell.bg
                     if effectiveBG != .defaultBackground || isInverse {
-                        let rgba = effectiveBG.resolveRGBA(isForeground: isInverse, theme: theme)
                         instances.append(TerminalQuadInstance(
                             origin: SIMD2(x, y),
                             size: SIMD2(w, h),
                             uvMin: .zero,
                             uvMax: .zero,
-                            color: SIMD4(Float(rgba.r), Float(rgba.g), Float(rgba.b), 1.0),
+                            color: palette.color(for: effectiveBG),
                             mode: 0
                         ))
                     }
@@ -254,9 +319,9 @@ final class MetalTerminalRenderer {
 
                 let isInverse = cell.attributes.contains(.inverse)
                 let effectiveFG = isInverse ? cell.bg : cell.fg
-                let rgba = effectiveFG.resolveRGBA(isForeground: !isInverse, theme: theme)
+                let color = palette.color(for: effectiveFG)
                 let alpha: Float = cell.attributes.contains(.dim) ? 0.55 : 1.0
-                let fgColor = SIMD4<Float>(Float(rgba.r), Float(rgba.g), Float(rgba.b), alpha)
+                let fgColor = SIMD4<Float>(color.x, color.y, color.z, alpha)
 
                 let x = Float(paddingX + CGFloat(c) * cellWidth)
                 let wideCols = max(1, Int(cell.width))
