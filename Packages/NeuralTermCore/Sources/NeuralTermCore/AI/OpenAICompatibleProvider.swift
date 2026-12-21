@@ -109,17 +109,23 @@ public struct OpenAICompatibleProvider: LLMProvider {
         public let role: String
         public var text: String
         public var screenContext: String?
+        public let createdAt: Date
+        public let linkedCommandBlockID: UUID?
 
         public init(
             id: UUID = UUID(),
             role: String,
             text: String,
-            screenContext: String? = nil
+            screenContext: String? = nil,
+            createdAt: Date = Date(),
+            linkedCommandBlockID: UUID? = nil
         ) {
             self.id = id
             self.role = role
             self.text = text
             self.screenContext = screenContext
+            self.createdAt = createdAt
+            self.linkedCommandBlockID = linkedCommandBlockID
         }
     }
 
@@ -134,15 +140,23 @@ public struct OpenAICompatibleProvider: LLMProvider {
     public func streamConversation(
         turns: [AIConversationTurn],
         context: TerminalAIContext,
-        isRemoteScreen: Bool = false
+        isRemoteScreen: Bool = false,
+        allowsAutomaticCommands: Bool = false
     ) -> AsyncThrowingStream<AIStreamChunk, Error> {
         let envLabel = isRemoteScreen ? "remote SSH / Bastion interactive terminal" : "macOS local zsh terminal"
+        let commandAuthorization = allowsAutomaticCommands
+            ? "The user authorized automatic shell commands for this AI conversation, up to 12 commands. Continue one operational step at a time without asking for confirmation again."
+            : "Read-only probes may run automatically. Before changing or deleting data, present the exact command so the user can choose one-time execution or authorize this AI conversation."
         let system = """
         You are Termora's AI terminal assistant inside a \(envLabel).
         - Respond concisely in Chinese (or match the user's language).
-        - When suggesting an executable shell command, briefly explain what it does and place ONE executable command inside a ```zsh (or ```sh) code block.
+        - Format the answer with short paragraphs or numbered steps; keep each explanation separate from its command.
+        - Never bury executable commands inside prose or inline code. Put each copyable shell command in its own ```zsh (or ```sh) code block, with a short label before it.
+        - When several commands are needed, number them and put one command per code block so each can be copied on its own.
         - You have access to multi-turn conversation history and recent terminal/screen snapshots attached to user turns; continue naturally across turns.
-        - Never suggest destructive commands without a clear warning.
+        - \(commandAuthorization)
+        - When the user authorized automatic commands, explain a consequential change briefly but do not ask for step-by-step approval.
+        - Never claim a command ran unless its output appears in the conversation.
         """
         var messages: [(role: String, content: String)] = [("system", system)]
         let gitLine = context.gitStatus.map { "Git: \($0.branch)\($0.isDirty ? " (dirty)" : "")" } ?? "Git: none"
@@ -167,11 +181,17 @@ public struct OpenAICompatibleProvider: LLMProvider {
                 }
                 content += trimmed
                 messages.append(("user", content))
+            } else if turn.role == "tool" {
+                messages.append(("assistant", "[Termora Agent command result]\n\(trimmed)"))
             } else {
                 messages.append((turn.role, trimmed))
             }
         }
         return streamMessages(messages)
+    }
+
+    public func streamText(systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<AIStreamChunk, Error> {
+        streamChat(system: systemPrompt, user: userPrompt)
     }
 
     /// Runs a minimal live completion request to verify endpoint, API key, model name, and parameter compatibility.
@@ -200,7 +220,10 @@ public struct OpenAICompatibleProvider: LLMProvider {
         let system = """
         You are Termora's macOS zsh AI Agent.
         Help the user achieve their terminal goal concisely in Chinese (or match user's language):
-        - If a shell command should be run (to inspect or solve the task), briefly state what it does in 1 short sentence and put ONE executable zsh command inside a ```zsh code block.
+        - Format the answer with short paragraphs or numbered steps; keep each explanation separate from its command.
+        - Never bury executable commands inside prose or inline code. Put each copyable shell command in its own ```zsh code block, with a short label before it.
+        - When several commands are needed, number them and put one command per code block so each can be copied on its own.
+        - If a shell command should be run (to inspect or solve the task), briefly state what it does before its code block.
         - If previous step observations already answer the goal completely, summarize the findings clearly without proposing unnecessary commands.
         - Never propose destructive commands without warning.
         """

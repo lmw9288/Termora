@@ -85,6 +85,7 @@ public enum AIStreamChunk: Sendable, Equatable {
 
 public protocol LLMProvider: Sendable {
     var displayName: String { get }
+    func streamText(systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<AIStreamChunk, Error>
     func streamCommandSuggestion(prompt: String, context: TerminalAIContext) -> AsyncThrowingStream<AIStreamChunk, Error>
     func streamDiagnosis(block: CommandBlock, context: TerminalAIContext) -> AsyncThrowingStream<AIStreamChunk, Error>
 }

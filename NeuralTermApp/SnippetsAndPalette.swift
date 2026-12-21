@@ -257,8 +257,7 @@ struct CommandPaletteSheet: View {
             shortcut: nil
         ) {
             let md = workspace.activeSession.exportSessionAsMarkdown()
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(md, forType: .string)
+            ClipboardText.write(md)
             dismiss()
         })
 
@@ -271,17 +270,6 @@ struct CommandPaletteSheet: View {
         ) {
             dismiss()
             workspace.activeSession.activateAIHelper()
-        })
-
-        list.append(.action(
-            id: "toggle-mode",
-            title: "切换 Block 流 / 纯直通模式",
-            subtitle: "当前: \(workspace.activeSession.shouldShowRawTerminal ? "纯直通终端" : "Block 智能流")",
-            icon: "rectangle.stack",
-            shortcut: "⌘\\"
-        ) {
-            workspace.activeSession.toggleDisplayMode()
-            dismiss()
         })
 
         list.append(.action(

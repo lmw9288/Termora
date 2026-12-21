@@ -21,6 +21,7 @@ final class AgentSDKBridge {
         config: OpenAICompatibleConfig,
         turns: [OpenAICompatibleProvider.AIConversationTurn],
         terminalContext: String,
+        allowsAutomaticCommands: Bool = false,
         onToolCall: @escaping @MainActor (String) async -> AgentSDKToolResult
     ) async throws -> String {
         try await withTaskCancellationHandler {
@@ -28,6 +29,7 @@ final class AgentSDKBridge {
                 config: config,
                 turns: turns,
                 terminalContext: terminalContext,
+                allowsAutomaticCommands: allowsAutomaticCommands,
                 onToolCall: onToolCall
             )
         } onCancel: { [weak self] in
@@ -39,6 +41,7 @@ final class AgentSDKBridge {
         config: OpenAICompatibleConfig,
         turns: [OpenAICompatibleProvider.AIConversationTurn],
         terminalContext: String,
+        allowsAutomaticCommands: Bool,
         onToolCall: @escaping @MainActor (String) async -> AgentSDKToolResult
     ) async throws -> String {
         try Task.checkCancellation()
@@ -99,7 +102,8 @@ final class AgentSDKBridge {
             "apiKey": config.apiKey,
             "model": config.model,
             "input": conversation,
-            "terminalContext": terminalContext
+            "terminalContext": terminalContext,
+            "allowsAutomaticCommands": allowsAutomaticCommands
         ]
         do {
             var requestData = try JSONSerialization.data(withJSONObject: request)

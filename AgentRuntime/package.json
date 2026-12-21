@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "npm run bundle && npm run notices",
-    "bundle": "esbuild agent-runner.mjs --bundle --platform=node --format=esm --target=node22 --outfile=../NeuralTermApp/Resources/agent-runner.mjs",
+    "bundle": "esbuild agent-runner.mjs --bundle --platform=node --format=esm --target=node22 --banner:js='import { createRequire } from \"node:module\"; const require = createRequire(import.meta.url);' --outfile=../NeuralTermApp/Resources/agent-runner.mjs",
     "notices": "node scripts/generate-third-party-notices.mjs"
   },
   "keywords": [],

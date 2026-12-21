@@ -4,6 +4,128 @@ import MetalKit
 import NeuralTermCore
 import SwiftUI
 
+@MainActor
+enum ClipboardText {
+    static func normalizedLineEndings(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{0085}", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+    }
+
+    static func write(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(normalizedLineEndings(text), forType: .string)
+    }
+}
+
+@MainActor
+struct TerminalSearchHighlightIndex {
+    private let matches: [TerminalSearchMatch]
+    private let activeMatchIndex: Int
+    private let activeCGColor: CGColor
+    private let inactiveCGColor: CGColor
+
+    init(matches: [TerminalSearchMatch], activeMatchIndex: Int) {
+        self.matches = matches
+        self.activeMatchIndex = activeMatchIndex
+        activeCGColor = NSColor.systemYellow.withAlphaComponent(0.55).cgColor
+        inactiveCGColor = NSColor.systemYellow.withAlphaComponent(0.25).cgColor
+    }
+
+    func matchRange(for absoluteRow: Int) -> Range<Int>? {
+        var lower = 0
+        var upper = matches.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if matches[middle].totalRow < absoluteRow {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        let rowStart = lower
+        guard rowStart < matches.count, matches[rowStart].totalRow == absoluteRow else { return nil }
+
+        lower = rowStart
+        upper = matches.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if matches[middle].totalRow <= absoluteRow {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        return rowStart..<lower
+    }
+
+    func matchIndex(at col: Int, in rowRange: Range<Int>) -> Int? {
+        var lower = rowRange.lowerBound
+        var upper = rowRange.upperBound
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if matches[middle].col <= col {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+
+        let candidate = lower - 1
+        guard candidate >= rowRange.lowerBound,
+              col < matches[candidate].col + matches[candidate].length else {
+            return nil
+        }
+        return candidate
+    }
+
+    func cgColor(forMatchIndex index: Int) -> CGColor {
+        index == activeMatchIndex ? activeCGColor : inactiveCGColor
+    }
+
+    func metalColor(forMatchIndex index: Int) -> SIMD4<Float> {
+        SIMD4<Float>(1.0, 0.84, 0.04, index == activeMatchIndex ? 0.55 : 0.25)
+    }
+}
+
+struct TerminalSelectionIndex {
+    private let start: GridPosition?
+    private let end: GridPosition?
+
+    init(anchor: GridPosition?, endpoint: GridPosition?, enabled: Bool) {
+        guard enabled, let anchor, let endpoint else {
+            start = nil
+            end = nil
+            return
+        }
+
+        if anchor.row < endpoint.row || (anchor.row == endpoint.row && anchor.col <= endpoint.col) {
+            start = anchor
+            end = endpoint
+        } else {
+            start = endpoint
+            end = anchor
+        }
+    }
+
+    func columns(for row: Int, columnCount: Int) -> Range<Int>? {
+        guard let start, let end,
+              columnCount > 0,
+              row >= start.row,
+              row <= end.row else {
+            return nil
+        }
+
+        let lowerBound = row == start.row ? max(0, start.col) : 0
+        let upperBound = row == end.row ? min(columnCount, end.col + 1) : columnCount
+        guard lowerBound < upperBound else { return nil }
+        return lowerBound..<upperBound
+    }
+}
+
 private final class PassthroughMTKView: MTKView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isFlipped: Bool { true }
@@ -15,30 +137,34 @@ struct TerminalCanvasRepresentable: NSViewRepresentable {
     let onFocused: () -> Void
 
     func makeNSView(context: Context) -> TerminalCanvasNSView {
-        TerminalCanvasNSView(session: session, onFocused: onFocused)
+        let canvas = TerminalCanvasNSView(session: session, onFocused: onFocused)
+        session.terminalCanvasResponder = canvas
+        return canvas
     }
 
     func updateNSView(_ nsView: TerminalCanvasNSView, context: Context) {
-        _ = session.renderRevision
-        _ = session.settings.selectedThemeID
-        _ = session.settings.windowOpacity
+        let renderRevision = session.renderRevision
+        let themeID = session.settings.selectedThemeID
+        let windowOpacity = session.settings.windowOpacity
+        let fontSize = session.settings.fontSize
+        let fontName = session.settings.fontName
         if nsView.session.id != session.id {
             nsView.session = session
         }
+        session.terminalCanvasResponder = nsView
         nsView.onFocused = onFocused
-        nsView.updateFontIfNeeded(size: CGFloat(session.settings.fontSize), fontName: session.settings.fontName)
+        nsView.updateFontIfNeeded(size: CGFloat(fontSize), fontName: fontName)
         nsView.ensureSessionStarted()
-        nsView.scheduleCoalescedRedraw()
-        if isFocusedPane
-            && session.shouldShowRawTerminal
-            && !session.isRawCommandOverlayOpen
-            && !session.isSearchBarOpen
-            && nsView.window?.firstResponder !== nsView {
-            DispatchQueue.main.async {
-                if nsView.window?.firstResponder !== nsView {
-                    nsView.window?.makeFirstResponder(nsView)
-                }
-            }
+        if nsView.updateObservedRenderState(
+            sessionID: session.id,
+            renderRevision: renderRevision,
+            themeID: themeID,
+            windowOpacity: windowOpacity,
+            fontSize: fontSize,
+            fontName: fontName,
+            isFocusedPane: isFocusedPane
+        ) {
+            nsView.scheduleCoalescedRedraw()
         }
     }
 }
@@ -69,9 +195,15 @@ final class TerminalCanvasNSView: NSView {
     private var handledByIME = false
 
     // Mouse selection state
+    var hasSelectableText: Bool {
+        hasTextSelection && selectionAnchor != nil && selectionEnd != nil
+    }
+
     private var selectionAnchor: GridPosition?
     private var selectionEnd: GridPosition?
     private var hasTextSelection = false
+    private var selectionDragPoint: NSPoint?
+    private var selectionAutoScrollTimer: Timer?
     private var pointerTrackingArea: NSTrackingArea?
     private var contextMenuURL: URL?
 
@@ -87,6 +219,16 @@ final class TerminalCanvasNSView: NSView {
     private var metalView: PassthroughMTKView?
     private var metalRenderer: MetalTerminalRenderer?
     private var lastSyncedGrid: (cols: Int, rows: Int) = (0, 0)
+    private struct ObservedRenderState: Equatable {
+        let sessionID: UUID
+        let renderRevision: UInt64
+        let themeID: String
+        let windowOpacity: Double
+        let fontSize: Double
+        let fontName: String
+        let isFocusedPane: Bool
+    }
+    private var observedRenderState: ObservedRenderState?
 
     init(session: TerminalSessionController, onFocused: @escaping () -> Void) {
         self.session = session
@@ -148,6 +290,29 @@ final class TerminalCanvasNSView: NSView {
         triggerRedraw()
     }
 
+    func updateObservedRenderState(
+        sessionID: UUID,
+        renderRevision: UInt64,
+        themeID: String,
+        windowOpacity: Double,
+        fontSize: Double,
+        fontName: String,
+        isFocusedPane: Bool
+    ) -> Bool {
+        let newState = ObservedRenderState(
+            sessionID: sessionID,
+            renderRevision: renderRevision,
+            themeID: themeID,
+            windowOpacity: windowOpacity,
+            fontSize: fontSize,
+            fontName: fontName,
+            isFocusedPane: isFocusedPane
+        )
+        let changed = observedRenderState != newState
+        observedRenderState = newState
+        return changed
+    }
+
     private static func buildFontMetrics(size: CGFloat, fontName: String) -> (base: NSFont, bold: NSFont, italic: NSFont, cellWidth: CGFloat, cellHeight: CGFloat) {
         let mono = NSFont(name: fontName, size: size)
             ?? NSFont(name: TerminalFontSupport.defaultFontName, size: size)
@@ -193,14 +358,24 @@ final class TerminalCanvasNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil {
+            stopSelectionAutoScroll(clearDragPoint: true)
+        }
         ensureSessionStarted()
     }
 
     func ensureSessionStarted() {
         guard window != nil, bounds.width >= 40, bounds.height >= 40 else { return }
         let grid = computeGridSize()
-        lastSyncedGrid = grid
-        session.startIfNeeded(cols: grid.cols, rows: grid.rows)
+        if session.isStarted {
+            // SwiftUI can update this representable after the pane has changed size.
+            // Keep the last grid actually sent to the PTY so this update does not
+            // accidentally mark an unsent resize as already synchronized.
+            scheduleGridSyncIfNeeded(size: bounds.size)
+        } else {
+            lastSyncedGrid = grid
+            session.startIfNeeded(cols: grid.cols, rows: grid.rows)
+        }
     }
 
     override func layout() {
@@ -219,7 +394,7 @@ final class TerminalCanvasNSView: NSView {
 
     private func scheduleGridSyncIfNeeded(size: NSSize) {
         guard window != nil, size.width >= 40, size.height >= 40 else { return }
-        let grid = computeGridSize()
+        let grid = computeGridSize(for: size)
         guard grid != lastSyncedGrid else { return }
         lastSyncedGrid = grid
         let w = Int(max(0, size.width))
@@ -295,9 +470,10 @@ final class TerminalCanvasNSView: NSView {
         }
     }
 
-    private func computeGridSize() -> (cols: Int, rows: Int) {
-        let usableW = max(120, bounds.width - paddingX * 2)
-        let usableH = max(80, bounds.height - paddingY * 2)
+    private func computeGridSize(for size: NSSize? = nil) -> (cols: Int, rows: Int) {
+        let size = size ?? bounds.size
+        let usableW = max(120, size.width - paddingX * 2)
+        let usableH = max(80, size.height - paddingY * 2)
         let cols = max(20, Int(floor(usableW / cellWidth)))
         let rows = max(6, Int(floor(usableH / cellHeight)))
         return (cols, rows)
@@ -311,7 +487,7 @@ final class TerminalCanvasNSView: NSView {
 
         let theme = session.settings.activeTheme
         let bg = theme.background
-        ctx.setFillColor(NSColor(red: bg.r, green: bg.g, blue: bg.b, alpha: session.settings.windowOpacity).cgColor)
+        ctx.setFillColor(NSColor(red: bg.r, green: bg.g, blue: bg.b, alpha: 1.0).cgColor)
         ctx.fill(bounds)
 
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
@@ -321,10 +497,17 @@ final class TerminalCanvasNSView: NSView {
         let visibleStartTotalRow = snap.isAlternateScreen
             ? 0
             : max(0, (snap.scrollbackCount + snap.rows) - snap.rows - snap.scrollOffset)
+        let searchHighlights = TerminalSearchHighlightIndex(
+            matches: session.searchMatches,
+            activeMatchIndex: session.activeSearchMatchIndex
+        )
+        let selection = selectionIndex()
 
         for (r, rowCells) in snap.visibleRows.enumerated() {
             let y = paddingY + CGFloat(r) * cellHeight
             let absoluteRow = visibleStartTotalRow + r
+            let rowMatchRange = searchHighlights.matchRange(for: absoluteRow)
+            let selectedColumns = selection.columns(for: absoluteRow, columnCount: rowCells.count)
             for (c, cell) in rowCells.enumerated() {
                 if cell.width == 0 { continue }
                 let spanCols = CGFloat(max(1, Int(cell.width)))
@@ -335,11 +518,13 @@ final class TerminalCanvasNSView: NSView {
                     height: cellHeight
                 )
 
-                if isCellSelected(row: r, col: c) {
+                if selectedColumns?.contains(c) == true {
                     let sel = theme.selection
                     ctx.setFillColor(NSColor(red: sel.r, green: sel.g, blue: sel.b, alpha: sel.a).cgColor)
                     ctx.fill(rect)
-                } else if let matchColor = searchHighlightColor(absoluteRow: absoluteRow, col: c) {
+                } else if let rowMatchRange,
+                          let matchIndex = searchHighlights.matchIndex(at: c, in: rowMatchRange) {
+                    let matchColor = searchHighlights.cgColor(forMatchIndex: matchIndex)
                     ctx.setFillColor(matchColor)
                     ctx.fill(rect)
                 } else {
@@ -479,15 +664,17 @@ final class TerminalCanvasNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         onFocused()
+        let point = convert(event.locationInWindow, from: nil)
+        let pos = gridPosition(for: point)
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+
         window?.makeFirstResponder(self)
-        let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
 
         if event.modifierFlags.contains(.command), let url = urlAt(pos) {
             NSWorkspace.shared.open(url)
             return
         }
 
-        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         if snap.mouseReportingEnabled && snap.sgrMouseMode {
             session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)M")
             return
@@ -504,8 +691,9 @@ final class TerminalCanvasNSView: NSView {
         }
 
         hasTextSelection = false
-        selectionAnchor = pos
-        selectionEnd = pos
+        let selectionPosition = absoluteSelectionPosition(for: pos)
+        selectionAnchor = selectionPosition
+        selectionEnd = selectionPosition
         triggerRedraw()
     }
 
@@ -562,6 +750,10 @@ final class TerminalCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if selectionDragPoint != nil {
+            selectionEnd = absoluteSelectionPosition(for: convert(event.locationInWindow, from: nil))
+        }
+        stopSelectionAutoScroll(clearDragPoint: true)
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         if snap.mouseReportingEnabled && snap.sgrMouseMode {
             let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
@@ -571,7 +763,10 @@ final class TerminalCanvasNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         hasTextSelection = true
-        selectionEnd = gridPosition(for: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        selectionDragPoint = point
+        selectionEnd = absoluteSelectionPosition(for: point)
+        updateSelectionAutoScrollTimer()
         triggerRedraw()
     }
 
@@ -602,71 +797,88 @@ final class TerminalCanvasNSView: NSView {
         }
     }
 
-    private func searchHighlightColor(absoluteRow: Int, col: Int) -> CGColor? {
-        guard let matchIndex = searchMatchIndex(absoluteRow: absoluteRow, col: col) else { return nil }
-        let isActive = matchIndex == session.activeSearchMatchIndex
-        return NSColor.systemYellow.withAlphaComponent(isActive ? 0.55 : 0.25).cgColor
-    }
-
-    private func searchHighlightSIMDColor(absoluteRow: Int, col: Int) -> SIMD4<Float>? {
-        guard let matchIndex = searchMatchIndex(absoluteRow: absoluteRow, col: col) else { return nil }
-        let isActive = matchIndex == session.activeSearchMatchIndex
-        return SIMD4<Float>(1.0, 0.84, 0.04, isActive ? 0.55 : 0.25)
-    }
-
-    private func searchMatchIndex(absoluteRow: Int, col: Int) -> Int? {
-        let matches = session.searchMatches
-        guard !matches.isEmpty else { return nil }
-
-        var lower = 0
-        var upper = matches.count
-        while lower < upper {
-            let middle = (lower + upper) / 2
-            if matches[middle].totalRow < absoluteRow {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-        let rowStart = lower
-        guard rowStart < matches.count, matches[rowStart].totalRow == absoluteRow else { return nil }
-
-        lower = rowStart
-        upper = matches.count
-        while lower < upper {
-            let middle = (lower + upper) / 2
-            if matches[middle].totalRow <= absoluteRow {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-        let rowEnd = lower
-
-        lower = rowStart
-        upper = rowEnd
-        while lower < upper {
-            let middle = (lower + upper) / 2
-            if matches[middle].col <= col {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-
-        let candidate = lower - 1
-        guard candidate >= rowStart,
-              col < matches[candidate].col + matches[candidate].length else {
-            return nil
-        }
-        return candidate
-    }
-
     private func gridPosition(for point: NSPoint) -> GridPosition {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         let col = max(0, min(snap.cols - 1, Int((point.x - paddingX) / cellWidth)))
         let row = max(0, min(snap.rows - 1, Int((point.y - paddingY) / cellHeight)))
         return GridPosition(row: row, col: col)
+    }
+
+    private func absoluteSelectionPosition(for localPosition: GridPosition) -> GridPosition {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        let firstVisibleRow = snap.isAlternateScreen
+            ? 0
+            : max(0, snap.scrollbackCount - snap.scrollOffset)
+        return GridPosition(row: firstVisibleRow + localPosition.row, col: localPosition.col)
+    }
+
+    private func absoluteSelectionPosition(for point: NSPoint) -> GridPosition {
+        absoluteSelectionPosition(for: gridPosition(for: point))
+    }
+
+    private func selectionScrollDelta(for point: NSPoint) -> Int {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        guard !snap.isAlternateScreen else { return 0 }
+
+        let edgeSize = min(28, max(16, cellHeight * 1.4))
+        let topEdge = paddingY + edgeSize
+        let bottomEdge = bounds.height - paddingY - edgeSize
+        if point.y <= topEdge {
+            let overflow = max(0, topEdge - point.y)
+            return min(8, 1 + Int(overflow / max(1, cellHeight * 1.5)))
+        }
+        if point.y >= bottomEdge {
+            let overflow = max(0, point.y - bottomEdge)
+            return -min(8, 1 + Int(overflow / max(1, cellHeight * 1.5)))
+        }
+        return 0
+    }
+
+    private func updateSelectionAutoScrollTimer() {
+        guard let point = selectionDragPoint,
+              selectionScrollDelta(for: point) != 0 else {
+            stopSelectionAutoScroll(clearDragPoint: false)
+            return
+        }
+        guard selectionAutoScrollTimer == nil else { return }
+        let timer = Timer(
+            timeInterval: 0.08,
+            target: self,
+            selector: #selector(selectionAutoScrollTick(_:)),
+            userInfo: nil,
+            repeats: true
+        )
+        RunLoop.main.add(timer, forMode: .common)
+        selectionAutoScrollTimer = timer
+    }
+
+    @objc private func selectionAutoScrollTick(_ timer: Timer) {
+        guard let point = selectionDragPoint else {
+            stopSelectionAutoScroll(clearDragPoint: false)
+            return
+        }
+        let delta = selectionScrollDelta(for: point)
+        guard delta != 0 else {
+            stopSelectionAutoScroll(clearDragPoint: false)
+            return
+        }
+
+        let previousOffset = session.scrollOffset
+        session.scrollBy(lines: delta)
+        guard session.scrollOffset != previousOffset else {
+            stopSelectionAutoScroll(clearDragPoint: false)
+            return
+        }
+        selectionEnd = absoluteSelectionPosition(for: point)
+        triggerRedraw()
+    }
+
+    private func stopSelectionAutoScroll(clearDragPoint: Bool) {
+        selectionAutoScrollTimer?.invalidate()
+        selectionAutoScrollTimer = nil
+        if clearDragPoint {
+            selectionDragPoint = nil
+        }
     }
 
     private func selectWord(at position: GridPosition) {
@@ -691,8 +903,9 @@ final class TerminalCanvasNSView: NSView {
             endCol = next.end
         }
 
-        selectionAnchor = GridPosition(row: position.row, col: startCol)
-        selectionEnd = GridPosition(row: position.row, col: endCol)
+        let absoluteRow = max(0, snap.scrollbackCount - snap.scrollOffset) + position.row
+        selectionAnchor = GridPosition(row: absoluteRow, col: startCol)
+        selectionEnd = GridPosition(row: absoluteRow, col: endCol)
         hasTextSelection = true
         triggerRedraw()
     }
@@ -707,8 +920,9 @@ final class TerminalCanvasNSView: NSView {
 
         let lastCell = rowCells[lastOccupiedColumn]
         let endColumn = min(rowCells.count - 1, lastOccupiedColumn + max(1, Int(lastCell.width)) - 1)
-        selectionAnchor = GridPosition(row: position.row, col: 0)
-        selectionEnd = GridPosition(row: position.row, col: endColumn)
+        let absoluteRow = max(0, snap.scrollbackCount - snap.scrollOffset) + position.row
+        selectionAnchor = GridPosition(row: absoluteRow, col: 0)
+        selectionEnd = GridPosition(row: absoluteRow, col: endColumn)
         hasTextSelection = true
         triggerRedraw()
     }
@@ -746,46 +960,58 @@ final class TerminalCanvasNSView: NSView {
         return (b, a)
     }
 
-    private func isCellSelected(row: Int, col: Int) -> Bool {
-        guard let (start, end) = normalizedSelection() else { return false }
-        if row < start.row || row > end.row { return false }
-        if start.row == end.row {
-            return col >= start.col && col <= end.col
-        }
-        if row == start.row { return col >= start.col }
-        if row == end.row { return col <= end.col }
-        return true
+    private func selectionIndex() -> TerminalSelectionIndex {
+        TerminalSelectionIndex(anchor: selectionAnchor, endpoint: selectionEnd, enabled: hasTextSelection)
     }
 
     private func selectedString() -> String? {
         guard let (start, end) = normalizedSelection() else { return nil }
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
-        var lines: [String] = []
-        for r in start.row...end.row where r < snap.visibleRows.count {
-            let rowCells = snap.visibleRows[r]
-            let cStart = (r == start.row) ? start.col : 0
-            let cEnd = (r == end.row) ? min(end.col, rowCells.count - 1) : rowCells.count - 1
+        let totalRows = snap.isAlternateScreen ? snap.rows : snap.scrollbackCount + snap.rows
+        guard start.row >= 0, end.row < totalRows else { return nil }
+        let selectedRows = session.emulator.snapshotRows(
+            inAbsoluteRange: start.row..<(end.row + 1),
+            scrollOffset: session.scrollOffset
+        )
+        guard selectedRows.count == end.row - start.row + 1 else { return nil }
+
+        var lines: [(text: String, continuesOnNextRow: Bool)] = []
+        for (offset, rowCells) in selectedRows.enumerated() {
+            let absoluteRow = start.row + offset
+            let cStart = (absoluteRow == start.row) ? start.col : 0
+            let cEnd = (absoluteRow == end.row) ? min(end.col, rowCells.count - 1) : rowCells.count - 1
             var line = ""
             if cStart <= cEnd {
                 for c in cStart...cEnd where rowCells[c].width != 0 {
                     line.append(rowCells[c].character)
                 }
             }
-            lines.append(line.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression))
+            let continuesOnNextRow = rowCells.last?.isSoftWrapEnd == true
+            if !continuesOnNextRow {
+                while line.last == " " {
+                    line.removeLast()
+                }
+            }
+            lines.append((line, continuesOnNextRow))
         }
-        let text = lines.joined(separator: "\n")
+        var text = ""
+        for index in lines.indices {
+            if index > 0 && !lines[index - 1].continuesOnNextRow {
+                text.append("\n")
+            }
+            text.append(lines[index].text)
+        }
         return text.isEmpty ? nil : text
     }
 
     @objc func copy(_ sender: Any?) {
         guard let text = selectedString() else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        ClipboardText.write(text)
     }
 
     @objc func paste(_ sender: Any?) {
         if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-            session.sendPaste(text)
+            session.sendPaste(ClipboardText.normalizedLineEndings(text))
         }
     }
 
@@ -805,8 +1031,9 @@ final class TerminalCanvasNSView: NSView {
     @objc override func selectAll(_ sender: Any?) {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         guard snap.rows > 0 && snap.cols > 0 else { return }
-        selectionAnchor = GridPosition(row: 0, col: 0)
-        selectionEnd = GridPosition(row: snap.rows - 1, col: snap.cols - 1)
+        let firstVisibleRow = snap.isAlternateScreen ? 0 : max(0, snap.scrollbackCount - snap.scrollOffset)
+        selectionAnchor = GridPosition(row: firstVisibleRow, col: 0)
+        selectionEnd = GridPosition(row: firstVisibleRow + snap.visibleRows.count - 1, col: snap.cols - 1)
         hasTextSelection = true
         triggerRedraw()
     }
@@ -819,8 +1046,7 @@ final class TerminalCanvasNSView: NSView {
 
     @objc private func copyContextURL(_ sender: Any?) {
         if let url = contextMenuURL {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            ClipboardText.write(url.absoluteString)
         }
     }
 
@@ -857,6 +1083,15 @@ final class TerminalCanvasNSView: NSView {
 
         if flags.contains(.command) {
             super.keyDown(with: event)
+            return
+        }
+
+        // Accept the common Control+C copy gesture when the user has a terminal
+        // selection. With no selection, keep the usual terminal interrupt below.
+        if flags == .control,
+           event.charactersIgnoringModifiers?.lowercased() == "c",
+           selectedString() != nil {
+            copy(nil)
             return
         }
 
@@ -914,6 +1149,15 @@ final class TerminalCanvasNSView: NSView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Key equivalents can be queried on sibling views while another editor
+        // (for example the command input NSTextView) owns keyboard focus. Only let
+        // the terminal consume clipboard shortcuts when the terminal itself is
+        // the first responder; otherwise ⌘V gets sent to the PTY instead of the
+        // focused input field.
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
             if chars == "a" {
@@ -1039,6 +1283,11 @@ extension TerminalCanvasNSView: @MainActor MTKViewDelegate {
         guard let metalRenderer else { return }
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         let isFocused = (window?.firstResponder === self)
+        let searchHighlights = TerminalSearchHighlightIndex(
+            matches: session.searchMatches,
+            activeMatchIndex: session.activeSearchMatchIndex
+        )
+        let selection = selectionIndex()
         metalRenderer.render(
             into: view,
             snapshot: snap,
@@ -1053,12 +1302,8 @@ extension TerminalCanvasNSView: @MainActor MTKViewDelegate {
             italicFont: italicFont,
             isFocused: isFocused,
             markedText: markedTextStorage.string,
-            isSelected: { [weak self] r, c in
-                self?.isCellSelected(row: r, col: c) ?? false
-            },
-            searchHighlightColor: { [weak self] absRow, col in
-                self?.searchHighlightSIMDColor(absoluteRow: absRow, col: col)
-            }
+            searchHighlights: searchHighlights,
+            selection: selection
         )
     }
 }

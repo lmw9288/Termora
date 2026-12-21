@@ -41,6 +41,18 @@ public struct TerminalSearchMatch: Equatable, Sendable {
     public let requiredScrollOffset: Int
 }
 
+private struct TerminalReflowLine {
+    var cells: [TerminalCell]
+    var activeCursorOffset: Int?
+    var savedCursorOffset: Int?
+}
+
+private struct TerminalReflowPosition {
+    var row: Int
+    var col: Int
+    var pendingWrap: Bool
+}
+
 /// Self-contained VT500-compatible terminal emulator maintaining primary + scrollback
 /// and alternate screen buffers, designed to back either CoreGraphics or Metal renderers.
 public final class TerminalEmulator: @unchecked Sendable {
@@ -56,6 +68,8 @@ public final class TerminalEmulator: @unchecked Sendable {
     private var primaryGrid: [[TerminalCell]]
     private var alternateGrid: [[TerminalCell]]
     private var scrollback: [[TerminalCell]] = []
+    private var scrollbackHead = 0
+    private var scrollbackCount: Int { scrollback.count - scrollbackHead }
     private var isAlternateScreen: Bool = false
 
     private var cursorRow: Int = 0
@@ -110,6 +124,10 @@ public final class TerminalEmulator: @unchecked Sendable {
 
     public var onReply: ReplyHandler?
     public var onTitleChanged: TitleHandler?
+    public var onColorQuery: ((Int) -> TerminalColor.RGBA?)?
+    public var onThemeQuery: ((Int) -> TerminalColor.RGBA?)?
+    public var pixelWidth: Int = 800
+    public var pixelHeight: Int = 600
 
     public init(cols: Int = 100, rows: Int = 32, maxScrollback: Int = 5_000) {
         let safeCols = max(1, cols)
@@ -133,7 +151,7 @@ public final class TerminalEmulator: @unchecked Sendable {
     public var currentScrollbackCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return scrollback.count
+        return scrollbackCount
     }
 
     public func resize(cols newCols: Int, rows newRows: Int) {
@@ -142,25 +160,47 @@ public final class TerminalEmulator: @unchecked Sendable {
 
         let targetCols = max(1, newCols)
         let targetRows = max(1, newRows)
+        pixelWidth = max(1, min(pixelWidth, Int(UInt16.max)))
+        pixelHeight = max(1, min(pixelHeight, Int(UInt16.max)))
         guard targetCols != cols || targetRows != rows else { return }
+
+        if targetCols != cols {
+            reflowPrimaryBuffer(to: targetCols, rows: targetRows, mapsActiveCursor: !isAlternateScreen)
+            alternateGrid = Self.resizedGrid(alternateGrid, cols: targetCols, rows: targetRows, alignTop: false)
+            cols = targetCols
+            rows = targetRows
+            scrollTop = 0
+            scrollBottom = targetRows - 1
+            if isAlternateScreen {
+                cursorRow = min(max(0, cursorRow), targetRows - 1)
+                cursorCol = min(max(0, cursorCol), targetCols - 1)
+                pendingWrap = false
+            }
+            savedCursorAlternate = (
+                min(max(0, savedCursorAlternate.row), targetRows - 1),
+                min(max(0, savedCursorAlternate.col), targetCols - 1),
+                savedCursorAlternate.fg,
+                savedCursorAlternate.bg,
+                savedCursorAlternate.attrs
+            )
+            return
+        }
 
         if targetRows < rows {
             // Preserve top rows in scrollback instead of dropping them when shrinking window height
             let overflow = min(rows - targetRows, max(0, cursorRow - (targetRows - 1)))
             if overflow > 0 {
                 for r in 0..<overflow where r < primaryGrid.count {
-                    scrollback.append(Self.resizedRow(primaryGrid[r], cols: targetCols))
-                }
-                if scrollback.count > maxScrollback {
-                    scrollback.removeFirst(scrollback.count - maxScrollback)
+                    appendToScrollback(Self.resizedRow(primaryGrid[r], cols: targetCols))
                 }
                 primaryGrid.removeFirst(overflow)
                 cursorRow = max(0, cursorRow - overflow)
             }
-        } else if targetRows > rows && !scrollback.isEmpty {
-            let pullCount = min(targetRows - rows, scrollback.count)
+        } else if targetRows > rows && scrollbackCount > 0 {
+            let pullCount = min(targetRows - rows, scrollbackCount)
             let pulled = scrollback.suffix(pullCount).map { Self.resizedRow($0, cols: targetCols) }
             scrollback.removeLast(pullCount)
+            compactScrollbackIfNeeded()
             primaryGrid.insert(contentsOf: pulled, at: 0)
             cursorRow += pullCount
         }
@@ -175,6 +215,201 @@ public final class TerminalEmulator: @unchecked Sendable {
         cursorRow = min(max(0, cursorRow), targetRows - 1)
         cursorCol = min(max(0, cursorCol), targetCols - 1)
         pendingWrap = false
+    }
+
+    private func reflowPrimaryBuffer(to newCols: Int, rows newRows: Int, mapsActiveCursor: Bool) {
+        let oldCols = cols
+        let oldScrollbackCount = scrollbackCount
+        let activeCursorRow = mapsActiveCursor ? oldScrollbackCount + cursorRow : nil
+        let savedCursorRow = oldScrollbackCount + savedCursorPrimary.row
+        let sourceRows = Array(scrollback[scrollbackHead..<scrollback.count]) + primaryGrid
+
+        var logicalLines: [TerminalReflowLine] = []
+        var logicalCells: [TerminalCell] = []
+        var activeCursorOffset: Int?
+        var savedCursorOffset: Int?
+
+        for (rowIndex, rowCells) in sourceRows.enumerated() {
+            let continuesOnNextRow = rowCells.contains(where: \.isSoftWrapEnd)
+            let activeColumn: Int? = rowIndex == activeCursorRow
+                ? cursorColumnOffset(in: rowCells, col: cursorCol, pendingWrap: pendingWrap, limit: oldCols)
+                : nil
+            let savedColumn: Int? = rowIndex == savedCursorRow
+                ? min(max(0, savedCursorPrimary.col), oldCols)
+                : nil
+
+            let lastContentColumn = rowCells.lastIndex { cell in
+                cell.width != 0 && (
+                    cell.character != " "
+                        || cell.fg != .defaultForeground
+                        || cell.bg != .defaultBackground
+                        || !cell.attributes.isEmpty
+                )
+            }
+            let lastMeaningfulLength = lastContentColumn.map { $0 + 1 } ?? 0
+            let cursorRequiredLength = max(activeColumn ?? 0, savedColumn ?? 0)
+            let contentLength = continuesOnNextRow
+                ? rowCells.count
+                : min(rowCells.count, max(lastMeaningfulLength, cursorRequiredLength))
+            let offsetBeforeRow = logicalCells.count
+
+            if let activeColumn {
+                activeCursorOffset = offsetBeforeRow + activeColumn
+            }
+            if let savedColumn {
+                savedCursorOffset = offsetBeforeRow + savedColumn
+            }
+
+            for col in 0..<contentLength {
+                var cell = rowCells[col]
+                cell.isSoftWrapEnd = false
+                logicalCells.append(cell)
+            }
+
+            if !continuesOnNextRow {
+                logicalLines.append(
+                    TerminalReflowLine(
+                        cells: logicalCells,
+                        activeCursorOffset: activeCursorOffset,
+                        savedCursorOffset: savedCursorOffset
+                    )
+                )
+                logicalCells = []
+                activeCursorOffset = nil
+                savedCursorOffset = nil
+            }
+        }
+
+        if !logicalCells.isEmpty || logicalLines.isEmpty {
+            logicalLines.append(
+                TerminalReflowLine(
+                    cells: logicalCells,
+                    activeCursorOffset: activeCursorOffset,
+                    savedCursorOffset: savedCursorOffset
+                )
+            )
+        }
+
+        var reflowedRows: [[TerminalCell]] = []
+        var mappedActiveCursor: TerminalReflowPosition?
+        var mappedSavedCursor: TerminalReflowPosition?
+
+        for line in logicalLines {
+            let firstRow = reflowedRows.count
+            var outputRow = Array(repeating: TerminalCell.blank, count: newCols)
+            var outputCol = 0
+            var sourceCol = 0
+
+            if line.cells.isEmpty {
+                reflowedRows.append(outputRow)
+            } else {
+                while sourceCol < line.cells.count {
+                    let sourceCell = line.cells[sourceCol]
+                    if sourceCell.width == 0 {
+                        sourceCol += 1
+                        continue
+                    }
+
+                    let sourceWidth = sourceCell.width == 2 ? 2 : 1
+                    let cellWidth = min(sourceWidth, newCols)
+                    if outputCol + cellWidth > newCols {
+                        outputRow[newCols - 1].isSoftWrapEnd = true
+                        reflowedRows.append(outputRow)
+                        outputRow = Array(repeating: TerminalCell.blank, count: newCols)
+                        outputCol = 0
+                    }
+
+                    var leadingCell = sourceCell
+                    leadingCell.width = UInt8(cellWidth)
+                    leadingCell.isSoftWrapEnd = false
+                    outputRow[outputCol] = leadingCell
+
+                    if cellWidth == 2 {
+                        var spacer = sourceCol + 1 < line.cells.count && line.cells[sourceCol + 1].width == 0
+                            ? line.cells[sourceCol + 1]
+                            : TerminalCell(character: " ", width: 0, fg: sourceCell.fg, bg: sourceCell.bg, attributes: sourceCell.attributes)
+                        spacer.isSoftWrapEnd = false
+                        outputRow[outputCol + 1] = spacer
+                        sourceCol += sourceCol + 1 < line.cells.count && line.cells[sourceCol + 1].width == 0 ? 2 : 1
+                    } else {
+                        sourceCol += 1
+                    }
+
+                    outputCol += cellWidth
+                    if outputCol == newCols && sourceCol < line.cells.count {
+                        outputRow[newCols - 1].isSoftWrapEnd = true
+                        reflowedRows.append(outputRow)
+                        outputRow = Array(repeating: TerminalCell.blank, count: newCols)
+                        outputCol = 0
+                    }
+                }
+                reflowedRows.append(outputRow)
+            }
+
+            if let offset = line.activeCursorOffset {
+                mappedActiveCursor = reflowPosition(offset: offset, in: line.cells, firstRow: firstRow, cols: newCols)
+            }
+            if let offset = line.savedCursorOffset {
+                mappedSavedCursor = reflowPosition(offset: offset, in: line.cells, firstRow: firstRow, cols: newCols)
+            }
+        }
+
+        while reflowedRows.count < newRows {
+            reflowedRows.append(Array(repeating: TerminalCell.blank, count: newCols))
+        }
+
+        let droppedRows = max(0, reflowedRows.count - (newRows + maxScrollback))
+        if droppedRows > 0 {
+            reflowedRows.removeFirst(droppedRows)
+            if var activeCursor = mappedActiveCursor {
+                activeCursor.row -= droppedRows
+                mappedActiveCursor = activeCursor
+            }
+            if var savedCursor = mappedSavedCursor {
+                savedCursor.row -= droppedRows
+                mappedSavedCursor = savedCursor
+            }
+        }
+
+        let screenStart = max(0, reflowedRows.count - newRows)
+        scrollback = Array(reflowedRows[..<screenStart])
+        scrollbackHead = 0
+        primaryGrid = Array(reflowedRows[screenStart...])
+
+        if let mappedActiveCursor {
+            cursorRow = min(max(0, mappedActiveCursor.row - screenStart), newRows - 1)
+            cursorCol = min(max(0, mappedActiveCursor.col), newCols - 1)
+            pendingWrap = mappedActiveCursor.pendingWrap
+        } else {
+            cursorRow = min(max(0, cursorRow), newRows - 1)
+            cursorCol = min(max(0, cursorCol), newCols - 1)
+            pendingWrap = false
+        }
+
+        if let mappedSavedCursor {
+            savedCursorPrimary.row = min(max(0, mappedSavedCursor.row - screenStart), newRows - 1)
+            savedCursorPrimary.col = min(max(0, mappedSavedCursor.col), newCols - 1)
+        } else {
+            savedCursorPrimary.row = min(max(0, savedCursorPrimary.row), newRows - 1)
+            savedCursorPrimary.col = min(max(0, savedCursorPrimary.col), newCols - 1)
+        }
+    }
+
+    private func cursorColumnOffset(in row: [TerminalCell], col: Int, pendingWrap: Bool, limit: Int) -> Int {
+        let safeColumn = min(max(0, col), max(0, limit - 1))
+        guard pendingWrap, row.indices.contains(safeColumn) else { return safeColumn }
+        return min(limit, safeColumn + max(1, Int(row[safeColumn].width)))
+    }
+
+    private func reflowPosition(offset: Int, in cells: [TerminalCell], firstRow: Int, cols: Int) -> TerminalReflowPosition {
+        if offset > 0 && offset % cols == 0 {
+            let precedingCell = cells[min(offset - 1, cells.count - 1)]
+            let width = precedingCell.width == 0 && offset > 1 && cells[offset - 2].width == 2
+                ? 2
+                : max(1, Int(precedingCell.width))
+            return TerminalReflowPosition(row: firstRow + offset / cols - 1, col: max(0, cols - width), pendingWrap: true)
+        }
+        return TerminalReflowPosition(row: firstRow + offset / cols, col: offset % cols, pendingWrap: false)
     }
 
     public func snapshot(scrollOffset: Int = 0) -> TerminalSnapshot {
@@ -200,23 +435,23 @@ public final class TerminalEmulator: @unchecked Sendable {
             )
         }
 
-        let clampedOffset = min(max(0, scrollOffset), scrollback.count)
+        let clampedOffset = min(max(0, scrollOffset), scrollbackCount)
         let visible: [[TerminalCell]]
         if clampedOffset == 0 {
             visible = primaryGrid
         } else {
-            let totalLineCount = scrollback.count + primaryGrid.count
+            let totalLineCount = scrollbackCount + primaryGrid.count
             let start = max(0, totalLineCount - rows - clampedOffset)
             let end = min(totalLineCount, start + rows)
             visible = (start..<end).map { index in
-                index < scrollback.count ? scrollback[index] : primaryGrid[index - scrollback.count]
+                index < scrollbackCount ? scrollback[scrollbackHead + index] : primaryGrid[index - scrollbackCount]
             }
         }
 
         return TerminalSnapshot(
             cols: cols,
             rows: rows,
-            scrollbackCount: scrollback.count,
+            scrollbackCount: scrollbackCount,
             visibleRows: visible,
             cursor: GridPosition(row: cursorRow, col: cursorCol),
             cursorVisible: cursorVisible,
@@ -231,22 +466,75 @@ public final class TerminalEmulator: @unchecked Sendable {
         )
     }
 
+    /// Returns the rows addressed by absolute document indexes while holding the
+    /// emulator lock. Callers use this together with `snapshot` metadata to copy
+    /// a selection atomically, even while output is still arriving.
+    public func snapshotRows(inAbsoluteRange range: Range<Int>, scrollOffset: Int = 0) -> [[TerminalCell]] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if isAlternateScreen {
+            let lowerBound = min(max(0, range.lowerBound), alternateGrid.count)
+            let upperBound = min(max(lowerBound, range.upperBound), alternateGrid.count)
+            guard lowerBound < upperBound else { return [] }
+            return Array(alternateGrid[lowerBound..<upperBound])
+        }
+
+        let totalRows = scrollbackCount + primaryGrid.count
+        let lowerBound = min(max(0, range.lowerBound), totalRows)
+        let upperBound = min(max(lowerBound, range.upperBound), totalRows)
+        guard lowerBound < upperBound else { return [] }
+        _ = scrollOffset
+        return (lowerBound..<upperBound).map { rowIndex in
+            if rowIndex < scrollbackCount {
+                return scrollback[scrollbackHead + rowIndex]
+            }
+            return primaryGrid[rowIndex - scrollbackCount]
+        }
+    }
+
+    /// Returns terminal rows by absolute document row index, including scrollback.
+    /// The range is clamped while holding the emulator lock so a selection can be
+    /// copied consistently even as new output arrives.
+    public func rows(inAbsoluteRange range: Range<Int>) -> [[TerminalCell]] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if isAlternateScreen {
+            let lowerBound = min(max(0, range.lowerBound), alternateGrid.count)
+            let upperBound = min(max(lowerBound, range.upperBound), alternateGrid.count)
+            guard lowerBound < upperBound else { return [] }
+            return Array(alternateGrid[lowerBound..<upperBound])
+        }
+
+        let totalRows = scrollbackCount + primaryGrid.count
+        let lowerBound = min(max(0, range.lowerBound), totalRows)
+        let upperBound = min(max(lowerBound, range.upperBound), totalRows)
+        guard lowerBound < upperBound else { return [] }
+        return (lowerBound..<upperBound).map { rowIndex in
+            if rowIndex < scrollbackCount {
+                return scrollback[scrollbackHead + rowIndex]
+            }
+            return primaryGrid[rowIndex - scrollbackCount]
+        }
+    }
+
     /// Extracts recent visible/scrollback plain text for AI context in Raw/JumpServer mode.
     public func recentPlainText(maxLines: Int = 90) -> String {
         lock.lock()
         defer { lock.unlock() }
 
-        let lineCount = isAlternateScreen ? alternateGrid.count : scrollback.count + primaryGrid.count
+        let lineCount = isAlternateScreen ? alternateGrid.count : scrollbackCount + primaryGrid.count
         let start = max(0, lineCount - max(1, maxLines))
         var lines: [String] = []
         for index in start..<lineCount {
             let row: [TerminalCell]
             if isAlternateScreen {
                 row = alternateGrid[index]
-            } else if index < scrollback.count {
-                row = scrollback[index]
+            } else if index < scrollbackCount {
+                row = scrollback[scrollbackHead + index]
             } else {
-                row = primaryGrid[index - scrollback.count]
+                row = primaryGrid[index - scrollbackCount]
             }
             var line = ""
             for cell in row where cell.width != 0 {
@@ -270,7 +558,9 @@ public final class TerminalEmulator: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let allRows: [[TerminalCell]] = isAlternateScreen ? alternateGrid : (scrollback + primaryGrid)
+        let allRows: [[TerminalCell]] = isAlternateScreen
+            ? alternateGrid
+            : (Array(scrollback[scrollbackHead..<scrollback.count]) + primaryGrid)
         let totalCount = allRows.count
         var matches: [TerminalSearchMatch] = []
 
@@ -291,7 +581,7 @@ public final class TerminalEmulator: @unchecked Sendable {
                 } else {
                     let topOfBottomView = max(0, totalCount - rows)
                     if r < topOfBottomView {
-                        offsetFromBottom = min(scrollback.count, topOfBottomView - r + max(0, rows / 2))
+                        offsetFromBottom = min(scrollbackCount, topOfBottomView - r + max(0, rows / 2))
                     } else {
                         offsetFromBottom = 0
                     }
@@ -535,6 +825,7 @@ public final class TerminalEmulator: @unchecked Sendable {
         if pendingWrap {
             pendingWrap = false
             if autoWrapMode {
+                markCurrentRowAsSoftWrapped()
                 cursorCol = 0
                 lineFeed()
             }
@@ -543,12 +834,15 @@ public final class TerminalEmulator: @unchecked Sendable {
         if width == 2 && cursorCol >= cols - 1 {
             if autoWrapMode {
                 clearCell(row: cursorRow, col: cursorCol)
+                markCurrentRowAsSoftWrapped()
                 cursorCol = 0
                 lineFeed()
             } else {
                 return
             }
         }
+
+        clearSoftWrapMarker(row: cursorRow)
 
         // Clean any wide char pair we might be overwriting
         clearWideOverlap(row: cursorRow, col: cursorCol)
@@ -606,6 +900,22 @@ public final class TerminalEmulator: @unchecked Sendable {
         activeGrid = grid
     }
 
+    private func markCurrentRowAsSoftWrapped() {
+        var grid = activeGrid
+        guard grid.indices.contains(cursorRow), let lastCol = grid[cursorRow].indices.last else { return }
+        grid[cursorRow][lastCol].isSoftWrapEnd = true
+        activeGrid = grid
+    }
+
+    private func clearSoftWrapMarker(row: Int) {
+        var grid = activeGrid
+        guard grid.indices.contains(row) else { return }
+        for col in grid[row].indices where grid[row][col].isSoftWrapEnd {
+            grid[row][col].isSoftWrapEnd = false
+        }
+        activeGrid = grid
+    }
+
     private func blankCellWithCurrentBG() -> TerminalCell {
         TerminalCell(character: " ", width: 1, fg: .defaultForeground, bg: currentBG, attributes: [])
     }
@@ -635,10 +945,7 @@ public final class TerminalEmulator: @unchecked Sendable {
 
         if !isAlternateScreen && top == 0 && bottom == rows - 1 {
             for i in 0..<clampedCount {
-                scrollback.append(grid[i])
-            }
-            if scrollback.count > maxScrollback {
-                scrollback.removeFirst(scrollback.count - maxScrollback)
+                appendToScrollback(grid[i])
             }
         }
 
@@ -652,6 +959,31 @@ public final class TerminalEmulator: @unchecked Sendable {
             grid[r] = blankRow
         }
         activeGrid = grid
+    }
+
+    private func appendToScrollback(_ row: [TerminalCell]) {
+        guard maxScrollback > 0 else { return }
+        scrollback.append(row)
+        let excessRows = scrollbackCount - maxScrollback
+        if excessRows > 0 {
+            scrollbackHead += excessRows
+        }
+        compactScrollbackIfNeeded()
+    }
+
+    private func compactScrollbackIfNeeded() {
+        if scrollbackHead == scrollback.count {
+            scrollback.removeAll(keepingCapacity: true)
+            scrollbackHead = 0
+        } else if scrollbackHead >= 1_024 {
+            scrollback.removeFirst(scrollbackHead)
+            scrollbackHead = 0
+        }
+    }
+
+    private func clearScrollback() {
+        scrollback.removeAll(keepingCapacity: true)
+        scrollbackHead = 0
     }
 
     private func scrollDown(top: Int, bottom: Int, count: Int) {
@@ -690,6 +1022,11 @@ public final class TerminalEmulator: @unchecked Sendable {
 
         if isPrivate {
             let finalChar = Character(UnicodeScalar(final))
+            if finalChar == "u" {
+                // Decline enhanced Kitty keyboard protocol; normal keyboard remains available.
+                onReply?("\u{1B}[?0u")
+                return
+            }
             if finalChar == "h" || finalChar == "l" {
                 let enable = (finalChar == "h")
                 for mode in params {
@@ -793,6 +1130,16 @@ public final class TerminalEmulator: @unchecked Sendable {
             }
         case 0x63: // c Primary DA
             onReply?("\u{1B}[?62;22c")
+        case 0x74: // Window size queries; apps need these for full-screen layout
+            let mode = params.first ?? 0
+            switch mode {
+            case 14:
+                onReply?("\u{1B}[4;\(max(1, pixelHeight));\(max(1, pixelWidth))t")
+            case 18:
+                onReply?("\u{1B}[8;\(rows);\(cols)t")
+            default:
+                break
+            }
         case 0x71: // q DECSCUSR when preceded by space
             if raw.hasSuffix(" ") {
                 let styleParam = params.first ?? 0
@@ -871,7 +1218,7 @@ public final class TerminalEmulator: @unchecked Sendable {
         case 2, 3:
             grid = Self.makeBlankGrid(cols: cols, rows: rows, template: blank)
             if mode == 3 && !isAlternateScreen {
-                scrollback.removeAll()
+                clearScrollback()
             }
         default:
             break
@@ -983,13 +1330,52 @@ public final class TerminalEmulator: @unchecked Sendable {
 
     private func executeOSC() {
         guard let raw = String(bytes: oscBytes, encoding: .utf8) else { return }
-        let parts = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return }
+        let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
+        guard let code = Int(parts.first ?? "") else { return }
+        // OSC 10;? / 11;? / 12;? / 4;N;? are required by modern TUI apps to
+        // align their generated color scheme with the terminal theme.
+        switch code {
+        case 10, 11, 12:
+            let kind = code == 10 ? 0 : (code == 11 ? 1 : 2)
+            let color: TerminalColor.RGBA
+            switch kind {
+            case 0:
+                color = onThemeQuery?(0) ?? TerminalTheme.githubDark.foreground
+            case 1:
+                color = onThemeQuery?(1) ?? TerminalTheme.githubDark.background
+            default:
+                color = onThemeQuery?(2) ?? TerminalTheme.githubDark.cursor
+            }
+            onReply?(Self.colorReply(code: code, color: color))
+            return
+        case 4:
+            guard parts.count >= 3, let index = Int(parts[1]), parts[2].hasSuffix("?"),
+                  let queriedColor = onColorQuery?(index) else { break }
+            onReply?(Self.colorReply(code: index, color: queriedColor, palette: true))
+            return
+        default:
+            break
+        }
+        let titleParts = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+        guard titleParts.count == 2 else { return }
         if parts[0] == "0" || parts[0] == "2" {
-            let newTitle = String(parts[1])
+            let newTitle = String(titleParts[1])
             title = newTitle
             onTitleChanged?(newTitle)
         }
+    }
+
+    private static func colorReply(code: Int, color: TerminalColor.RGBA, palette: Bool = false) -> String {
+        func component(_ value: Double) -> Int {
+            Int((min(1, max(0, value)) * 65_535).rounded())
+        }
+        let payload = String(
+            format: "%04x/%04x/%04x",
+            component(color.r), component(color.g), component(color.b)
+        )
+        return palette
+            ? "\u{1B}]4;\(code);rgb:\(payload)\u{1B}\\"
+            : "\u{1B}]\(code);rgb:\(payload)\u{1B}\\"
     }
 
     private func saveCursor() {

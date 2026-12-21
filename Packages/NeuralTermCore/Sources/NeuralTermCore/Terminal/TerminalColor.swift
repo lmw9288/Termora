@@ -107,19 +107,23 @@ public struct TerminalCell: Equatable, Sendable {
     public var fg: TerminalColor
     public var bg: TerminalColor
     public var attributes: CellAttributes
+    /// Marks the cell at the end of a row that continues on the next visual row.
+    public var isSoftWrapEnd: Bool
 
     public init(
         character: Character = " ",
         width: UInt8 = 1,
         fg: TerminalColor = .defaultForeground,
         bg: TerminalColor = .defaultBackground,
-        attributes: CellAttributes = []
+        attributes: CellAttributes = [],
+        isSoftWrapEnd: Bool = false
     ) {
         self.character = character
         self.width = width
         self.fg = fg
         self.bg = bg
         self.attributes = attributes
+        self.isSoftWrapEnd = isSoftWrapEnd
     }
 
     public static let blank = TerminalCell()

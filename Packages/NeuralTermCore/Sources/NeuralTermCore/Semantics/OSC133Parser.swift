@@ -74,7 +74,6 @@ public final class SemanticStreamScanner: @unchecked Sendable {
             switch state {
             case .ground:
                 if byte == 0x1B { // ESC
-                    flushText()
                     state = .escape
                 } else if byte == 0x0D { // CR
                     ansiBuffer.append(byte)
@@ -108,6 +107,7 @@ public final class SemanticStreamScanner: @unchecked Sendable {
             case .oscString:
                 if byte == 0x07 { // BEL terminates OSC
                     if let event = parseOSC(oscBuffer) {
+                        flushText()
                         events.append(event)
                     }
                     oscBuffer.removeAll(keepingCapacity: true)
@@ -123,6 +123,7 @@ public final class SemanticStreamScanner: @unchecked Sendable {
             case .oscEscape:
                 if byte == 0x5C { // '\' -> ST terminates OSC
                     if let event = parseOSC(oscBuffer) {
+                        flushText()
                         events.append(event)
                     }
                     oscBuffer.removeAll(keepingCapacity: true)
@@ -142,6 +143,7 @@ public final class SemanticStreamScanner: @unchecked Sendable {
                         ansiBuffer.append(byte)
                     }
                     if let event = parseCSI(csiBuffer, final: byte) {
+                        flushText()
                         events.append(event)
                     }
                     csiBuffer.removeAll(keepingCapacity: true)
