@@ -204,6 +204,7 @@ final class TerminalCanvasNSView: NSView {
     private var hasTextSelection = false
     private var selectionDragPoint: NSPoint?
     private var selectionAutoScrollTimer: Timer?
+    private var lastObservedAlternateScreen: Bool?
     private var pointerTrackingArea: NSTrackingArea?
     private var contextMenuURL: URL?
 
@@ -493,6 +494,13 @@ final class TerminalCanvasNSView: NSView {
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
         let isFocused = (window?.firstResponder === self)
 
+        if lastObservedAlternateScreen != snap.isAlternateScreen {
+            if lastObservedAlternateScreen != nil {
+                clearSelection()
+            }
+            lastObservedAlternateScreen = snap.isAlternateScreen
+        }
+
         // 1. Cell backgrounds, search highlights & selection highlights
         let visibleStartTotalRow = snap.isAlternateScreen
             ? 0
@@ -675,7 +683,10 @@ final class TerminalCanvasNSView: NSView {
             return
         }
 
-        if snap.mouseReportingEnabled && snap.sgrMouseMode {
+        if snap.mouseReportingEnabled && snap.sgrMouseMode && !event.modifierFlags.contains(.option) {
+            if hasTextSelection || selectionAnchor != nil || selectionEnd != nil {
+                clearSelection(redraw: true)
+            }
             session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)M")
             return
         }
@@ -750,18 +761,24 @@ final class TerminalCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if selectionDragPoint != nil {
+        if selectionDragPoint != nil && selectionAnchor != nil {
             selectionEnd = absoluteSelectionPosition(for: convert(event.locationInWindow, from: nil))
         }
         stopSelectionAutoScroll(clearDragPoint: true)
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
-        if snap.mouseReportingEnabled && snap.sgrMouseMode {
+        if snap.mouseReportingEnabled && snap.sgrMouseMode && !event.modifierFlags.contains(.option) {
             let pos = gridPosition(for: convert(event.locationInWindow, from: nil))
             session.sendInput("\u{1B}[<0;\(pos.col + 1);\(pos.row + 1)m")
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        if snap.mouseReportingEnabled && snap.sgrMouseMode && !event.modifierFlags.contains(.option) {
+            stopSelectionAutoScroll(clearDragPoint: true)
+            return
+        }
+        guard selectionAnchor != nil else { return }
         hasTextSelection = true
         let point = convert(event.locationInWindow, from: nil)
         selectionDragPoint = point
@@ -958,6 +975,16 @@ final class TerminalCanvasNSView: NSView {
             return (a, b)
         }
         return (b, a)
+    }
+
+    private func clearSelection(redraw: Bool = false) {
+        stopSelectionAutoScroll(clearDragPoint: true)
+        hasTextSelection = false
+        selectionAnchor = nil
+        selectionEnd = nil
+        if redraw {
+            triggerRedraw()
+        }
     }
 
     private func selectionIndex() -> TerminalSelectionIndex {
@@ -1282,6 +1309,12 @@ extension TerminalCanvasNSView: @MainActor MTKViewDelegate {
     func draw(in view: MTKView) {
         guard let metalRenderer else { return }
         let snap = session.emulator.snapshot(scrollOffset: session.scrollOffset)
+        if lastObservedAlternateScreen != snap.isAlternateScreen {
+            if lastObservedAlternateScreen != nil {
+                clearSelection()
+            }
+            lastObservedAlternateScreen = snap.isAlternateScreen
+        }
         let isFocused = (window?.firstResponder === self)
         let searchHighlights = TerminalSearchHighlightIndex(
             matches: session.searchMatches,

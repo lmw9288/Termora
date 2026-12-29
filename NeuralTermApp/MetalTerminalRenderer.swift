@@ -222,17 +222,6 @@ final class MetalTerminalRenderer {
         let viewportW = Float(max(1, view.bounds.width))
         let viewportH = Float(max(1, view.bounds.height))
 
-        // Paint the terminal surface itself with the opaque theme background so
-        // transparent clear color and explicit cell backgrounds blend the same way.
-        instances.append(TerminalQuadInstance(
-            origin: .zero,
-            size: SIMD2(viewportW, viewportH),
-            uvMin: .zero,
-            uvMax: .zero,
-            color: SIMD4(Float(bg.r), Float(bg.g), Float(bg.b), 1.0),
-            mode: 0
-        ))
-
         instances.removeAll(keepingCapacity: true)
 
         let visibleStartTotalRow = snap.isAlternateScreen
@@ -241,21 +230,23 @@ final class MetalTerminalRenderer {
 
         // Pass 1: Backgrounds, selection & search highlights
         for (r, rowCells) in snap.visibleRows.enumerated() {
-            let y = Float(paddingY + CGFloat(r) * cellHeight)
+            let y0 = Float(floor(paddingY + CGFloat(r) * cellHeight))
+            let y1 = Float(floor(paddingY + CGFloat(r + 1) * cellHeight))
+            let h = max(1, y1 - y0)
             let absoluteRow = visibleStartTotalRow + r
             let rowMatchRange = searchHighlights.matchRange(for: absoluteRow)
             let selectedColumns = selection.columns(for: absoluteRow, columnCount: rowCells.count)
             for (c, cell) in rowCells.enumerated() {
                 if cell.width == 0 { continue }
-                let spanCols = Float(max(1, Int(cell.width)))
-                let x = Float(paddingX + CGFloat(c) * cellWidth)
-                let w = spanCols * Float(cellWidth)
-                let h = Float(cellHeight)
+                let spanCols = max(1, Int(cell.width))
+                let x0 = Float(floor(paddingX + CGFloat(c) * cellWidth))
+                let x1 = Float(floor(paddingX + CGFloat(c + spanCols) * cellWidth))
+                let w = max(1, x1 - x0)
 
                 if selectedColumns?.contains(c) == true {
                     let sel = theme.selection
                     instances.append(TerminalQuadInstance(
-                        origin: SIMD2(x, y),
+                        origin: SIMD2(x0, y0),
                         size: SIMD2(w, h),
                         uvMin: .zero,
                         uvMax: .zero,
@@ -266,7 +257,7 @@ final class MetalTerminalRenderer {
                           let matchIndex = searchHighlights.matchIndex(at: c, in: rowMatchRange) {
                     let hl = searchHighlights.metalColor(forMatchIndex: matchIndex)
                     instances.append(TerminalQuadInstance(
-                        origin: SIMD2(x, y),
+                        origin: SIMD2(x0, y0),
                         size: SIMD2(w, h),
                         uvMin: .zero,
                         uvMax: .zero,
@@ -278,7 +269,7 @@ final class MetalTerminalRenderer {
                     let effectiveBG = isInverse ? cell.fg : cell.bg
                     if effectiveBG != .defaultBackground || isInverse {
                         instances.append(TerminalQuadInstance(
-                            origin: SIMD2(x, y),
+                            origin: SIMD2(x0, y0),
                             size: SIMD2(w, h),
                             uvMin: .zero,
                             uvMax: .zero,
@@ -324,31 +315,46 @@ final class MetalTerminalRenderer {
                 let fgColor = SIMD4<Float>(color.x, color.y, color.z, alpha)
 
                 let x = Float(paddingX + CGFloat(c) * cellWidth)
+                let x0 = Float(floor(paddingX + CGFloat(c) * cellWidth))
                 let wideCols = max(1, Int(cell.width))
+                let x1 = Float(floor(paddingX + CGFloat(c + wideCols) * cellWidth))
+                let y0 = Float(floor(paddingY + CGFloat(r) * cellHeight))
+                let y1 = Float(floor(paddingY + CGFloat(r + 1) * cellHeight))
 
                 if cell.character != " " {
-                    let isBold = cell.attributes.contains(.bold)
-                    let isItalic = cell.attributes.contains(.italic)
-                    let font = isBold ? boldFont : (isItalic ? italicFont : baseFont)
-
-                    if let entry = atlas.entry(
+                    if appendBlockElementQuads(
                         for: cell.character,
-                        font: font,
-                        bold: isBold,
-                        italic: isItalic,
-                        cellWidth: cellWidth,
-                        cellHeight: cellHeight,
-                        wideColumns: wideCols,
-                        scale: scale
+                        x0: x0,
+                        y0: y0,
+                        x1: x1,
+                        y1: y1,
+                        color: fgColor
                     ) {
-                        instances.append(TerminalQuadInstance(
-                            origin: SIMD2(x, y),
-                            size: entry.pixelSize,
-                            uvMin: entry.uvMin,
-                            uvMax: entry.uvMax,
-                            color: fgColor,
-                            mode: entry.isColor ? 2 : 1
-                        ))
+                        // Rendered as pixel-aligned solid quads to avoid font-metric seams.
+                    } else {
+                        let isBold = cell.attributes.contains(.bold)
+                        let isItalic = cell.attributes.contains(.italic)
+                        let font = isBold ? boldFont : (isItalic ? italicFont : baseFont)
+
+                        if let entry = atlas.entry(
+                            for: cell.character,
+                            font: font,
+                            bold: isBold,
+                            italic: isItalic,
+                            cellWidth: cellWidth,
+                            cellHeight: cellHeight,
+                            wideColumns: wideCols,
+                            scale: scale
+                        ) {
+                            instances.append(TerminalQuadInstance(
+                                origin: SIMD2(x, y),
+                                size: entry.pixelSize,
+                                uvMin: entry.uvMin,
+                                uvMax: entry.uvMax,
+                                color: fgColor,
+                                mode: entry.isColor ? 2 : 1
+                            ))
+                        }
                     }
                 }
 
@@ -468,6 +474,92 @@ final class MetalTerminalRenderer {
         encoder.endEncoding()
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
+    }
+
+    /// Draws Unicode Block Elements (U+2580…U+259F, excluding stipple shades ░▒▓)
+    /// as pixel-aligned solid quads so adjacent cells never show 1px font-metric seams.
+    private func appendBlockElementQuads(
+        for ch: Character,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float,
+        color: SIMD4<Float>
+    ) -> Bool {
+        guard ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else {
+            return false
+        }
+        let v = scalar.value
+        guard (0x2580...0x259F).contains(v) else { return false }
+        // Keep stipple shade glyphs (░▒▓) on CoreText atlas.
+        if v == 0x2591 || v == 0x2592 || v == 0x2593 { return false }
+
+        let w = max(1, x1 - x0)
+        let h = max(1, y1 - y0)
+
+        func addRect(_ rx: Float, _ ry: Float, _ rw: Float, _ rh: Float) {
+            instances.append(TerminalQuadInstance(
+                origin: SIMD2(rx, ry),
+                size: SIMD2(rw, rh),
+                uvMin: .zero,
+                uvMax: .zero,
+                color: color,
+                mode: 0
+            ))
+        }
+
+        let mx = floor(x0 + w * 0.5)
+        let my = floor(y0 + h * 0.5)
+
+        switch v {
+        case 0x2580: // ▀ Upper half block
+            addRect(x0, y0, w, my - y0)
+        case 0x2581...0x2588: // ▁..█ Lower 1/8..8/8 block
+            let eighths = Float(v - 0x2580)
+            let top = (v == 0x2588) ? y0 : floor(y0 + h * (1.0 - eighths / 8.0))
+            addRect(x0, top, w, y1 - top)
+        case 0x2589...0x258F: // ▉..▏ Left 7/8..1/8 block
+            let eighths = Float(0x2590 - v)
+            let right = floor(x0 + w * (eighths / 8.0))
+            addRect(x0, y0, right - x0, h)
+        case 0x2590: // ▐ Right half block
+            addRect(mx, y0, x1 - mx, h)
+        case 0x2594: // ▔ Upper 1/8 block
+            let bottom = max(y0 + 1, floor(y0 + h * (1.0 / 8.0)))
+            addRect(x0, y0, w, bottom - y0)
+        case 0x2595: // ▕ Right 1/8 block
+            let left = min(x1 - 1, floor(x0 + w * (7.0 / 8.0)))
+            addRect(left, y0, x1 - left, h)
+        case 0x2596: // ▖ Lower left
+            addRect(x0, my, mx - x0, y1 - my)
+        case 0x2597: // ▗ Lower right
+            addRect(mx, my, x1 - mx, y1 - my)
+        case 0x2598: // ▘ Upper left
+            addRect(x0, y0, mx - x0, my - y0)
+        case 0x2599: // ▙ UL + LL + LR
+            addRect(x0, y0, mx - x0, h)
+            addRect(mx, my, x1 - mx, y1 - my)
+        case 0x259A: // ▚ UL + LR
+            addRect(x0, y0, mx - x0, my - y0)
+            addRect(mx, my, x1 - mx, y1 - my)
+        case 0x259B: // ▛ UL + UR + LL
+            addRect(x0, y0, w, my - y0)
+            addRect(x0, my, mx - x0, y1 - my)
+        case 0x259C: // ▜ UL + UR + LR
+            addRect(x0, y0, w, my - y0)
+            addRect(mx, my, x1 - mx, y1 - my)
+        case 0x259D: // ▝ Upper right
+            addRect(mx, y0, x1 - mx, my - y0)
+        case 0x259E: // ▞ UR + LL
+            addRect(mx, y0, x1 - mx, my - y0)
+            addRect(x0, my, mx - x0, y1 - my)
+        case 0x259F: // ▟ UR + LL + LR
+            addRect(mx, y0, x1 - mx, h)
+            addRect(x0, my, mx - x0, y1 - my)
+        default:
+            return false
+        }
+        return true
     }
 
     private func ensureInstanceBuffer(count: Int) {

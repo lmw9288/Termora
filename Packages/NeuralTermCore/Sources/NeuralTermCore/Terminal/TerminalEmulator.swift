@@ -94,6 +94,11 @@ public final class TerminalEmulator: @unchecked Sendable {
     private var originMode: Bool = false
     private var mouseReportingEnabled: Bool = false
     private var sgrMouseMode: Bool = false
+    private var synchronizedOutputEnabled: Bool = false
+    private var synchronizedOutputStartedAt: TimeInterval = 0
+    private var frozenSnapshot: TerminalSnapshot?
+    private var lastGraphicCharacter: Character?
+    private static let synchronizedOutputTimeout: TimeInterval = 0.25
 
     private enum Charset {
         case ascii
@@ -163,6 +168,7 @@ public final class TerminalEmulator: @unchecked Sendable {
         pixelWidth = max(1, min(pixelWidth, Int(UInt16.max)))
         pixelHeight = max(1, min(pixelHeight, Int(UInt16.max)))
         guard targetCols != cols || targetRows != rows else { return }
+        frozenSnapshot = nil
 
         if targetCols != cols {
             reflowPrimaryBuffer(to: targetCols, rows: targetRows, mapsActiveCursor: !isAlternateScreen)
@@ -416,6 +422,20 @@ public final class TerminalEmulator: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        if synchronizedOutputEnabled {
+            if ProcessInfo.processInfo.systemUptime - synchronizedOutputStartedAt >= Self.synchronizedOutputTimeout {
+                synchronizedOutputEnabled = false
+                synchronizedOutputStartedAt = 0
+                frozenSnapshot = nil
+            } else if let frozen = frozenSnapshot, scrollOffset == 0 {
+                return frozen
+            }
+        }
+
+        return makeSnapshotLocked(scrollOffset: scrollOffset)
+    }
+
+    private func makeSnapshotLocked(scrollOffset: Int = 0) -> TerminalSnapshot {
         if isAlternateScreen {
             return TerminalSnapshot(
                 cols: cols,
@@ -868,6 +888,7 @@ public final class TerminalEmulator: @unchecked Sendable {
             )
         }
         activeGrid = grid
+        lastGraphicCharacter = ch
 
         if cursorCol + width >= cols {
             if autoWrapMode {
@@ -1011,9 +1032,10 @@ public final class TerminalEmulator: @unchecked Sendable {
 
         // Strip intermediate characters if any (e.g. space before 'q' cursor style)
         let numericPart = cleanParamStr.prefix(while: { $0.isNumber || $0 == ";" || $0 == ":" })
-        let params: [Int] = numericPart.isEmpty
+        let rawParams: [Substring] = numericPart.isEmpty
             ? []
-            : numericPart.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+            : numericPart.split(separator: ";", omittingEmptySubsequences: false)
+        let params: [Int] = rawParams.map { Int($0.split(separator: ":", maxSplits: 1).first ?? "") ?? 0 }
 
         func param(_ index: Int, default defaultVal: Int) -> Int {
             guard index < params.count, params[index] > 0 else { return defaultVal }
@@ -1025,6 +1047,12 @@ public final class TerminalEmulator: @unchecked Sendable {
             if finalChar == "u" {
                 // Decline enhanced Kitty keyboard protocol; normal keyboard remains available.
                 onReply?("\u{1B}[?0u")
+                return
+            }
+            if finalChar == "p" && raw.hasSuffix("$") {
+                let mode = params.first ?? 0
+                let status = decModeReportStatus(mode)
+                onReply?("\u{1B}[?\(mode);\(status)$y")
                 return
             }
             if finalChar == "h" || finalChar == "l" {
@@ -1098,6 +1126,13 @@ public final class TerminalEmulator: @unchecked Sendable {
             deleteCharacters(param(0, default: 1))
         case 0x58: // X ECH
             eraseCharacters(param(0, default: 1))
+        case 0x62: // b REP
+            if let ch = lastGraphicCharacter {
+                let count = min(max(1, param(0, default: 1)), 10_000)
+                for _ in 0..<count {
+                    putCharacter(ch)
+                }
+            }
         case 0x53: // S SU
             scrollUp(top: scrollTop, bottom: scrollBottom, count: param(0, default: 1))
         case 0x54: // T SD
@@ -1120,7 +1155,7 @@ public final class TerminalEmulator: @unchecked Sendable {
         case 0x75: // u SCORC
             restoreCursor()
         case 0x6D: // m SGR
-            applySGR(params.isEmpty ? [0] : params)
+            applySGR(rawParams.isEmpty ? ["0"] : rawParams)
         case 0x6E: // n DSR
             let mode = params.first ?? 0
             if mode == 6 {
@@ -1183,8 +1218,35 @@ public final class TerminalEmulator: @unchecked Sendable {
             sgrMouseMode = enabled
         case 2004:
             bracketedPasteMode = enabled
+        case 2026:
+            if enabled {
+                if !synchronizedOutputEnabled {
+                    frozenSnapshot = makeSnapshotLocked(scrollOffset: 0)
+                }
+                synchronizedOutputEnabled = true
+                synchronizedOutputStartedAt = ProcessInfo.processInfo.systemUptime
+            } else {
+                synchronizedOutputEnabled = false
+                synchronizedOutputStartedAt = 0
+                frozenSnapshot = nil
+            }
         default:
             break
+        }
+    }
+
+    private func decModeReportStatus(_ mode: Int) -> Int {
+        switch mode {
+        case 1: return applicationCursorKeys ? 1 : 2
+        case 6: return originMode ? 1 : 2
+        case 7: return autoWrapMode ? 1 : 2
+        case 25: return cursorVisible ? 1 : 2
+        case 47, 1047, 1049: return isAlternateScreen ? 1 : 2
+        case 1000, 1002, 1003: return mouseReportingEnabled ? 1 : 2
+        case 1006: return sgrMouseMode ? 1 : 2
+        case 2004: return bracketedPasteMode ? 1 : 2
+        case 2026: return synchronizedOutputEnabled ? 1 : 2
+        default: return 0
         }
     }
 
@@ -1273,59 +1335,136 @@ public final class TerminalEmulator: @unchecked Sendable {
         activeGrid = grid
     }
 
-    private func applySGR(_ params: [Int]) {
+    private func applySGR(_ rawParams: [Substring]) {
         var i = 0
-        while i < params.count {
-            let code = params[i]
+        while i < rawParams.count {
+            let token = rawParams[i]
+            if token.contains(":") {
+                let sub = token.split(separator: ":", omittingEmptySubsequences: false).map { Int($0) }
+                let code = (sub.first ?? nil) ?? 0
+                switch code {
+                case 4:
+                    let style = sub.count > 1 ? (sub[1] ?? 0) : 1
+                    if style == 0 {
+                        currentAttrs.remove(.underline)
+                    } else {
+                        currentAttrs.insert(.underline)
+                    }
+                case 38:
+                    if let color = Self.parseColonExtendedColor(sub) {
+                        currentFG = color
+                    }
+                case 48:
+                    if let color = Self.parseColonExtendedColor(sub) {
+                        currentBG = color
+                    }
+                case 58, 59:
+                    // Safely ignore underline color sequences so subparameters aren't misread as resets.
+                    break
+                default:
+                    applySGRCode(code)
+                }
+                i += 1
+                continue
+            }
+
+            let code = Int(token) ?? 0
             switch code {
-            case 0:
-                currentFG = .defaultForeground
-                currentBG = .defaultBackground
-                currentAttrs = []
-            case 1: currentAttrs.insert(.bold)
-            case 2: currentAttrs.insert(.dim)
-            case 3: currentAttrs.insert(.italic)
-            case 4: currentAttrs.insert(.underline)
-            case 7: currentAttrs.insert(.inverse)
-            case 9: currentAttrs.insert(.strikethrough)
-            case 22: currentAttrs.remove([.bold, .dim])
-            case 23: currentAttrs.remove(.italic)
-            case 24: currentAttrs.remove(.underline)
-            case 27: currentAttrs.remove(.inverse)
-            case 29: currentAttrs.remove(.strikethrough)
-            case 30...37:
-                currentFG = .ansi16(UInt8(code - 30))
             case 38:
-                if i + 2 < params.count && params[i + 1] == 5 {
-                    currentFG = .ansi256(UInt8(clamping: params[i + 2]))
+                if i + 2 < rawParams.count, (Int(rawParams[i + 1]) ?? -1) == 5 {
+                    currentFG = .ansi256(UInt8(clamping: Int(rawParams[i + 2]) ?? 0))
                     i += 2
-                } else if i + 4 < params.count && params[i + 1] == 2 {
-                    currentFG = .rgb(UInt8(clamping: params[i + 2]), UInt8(clamping: params[i + 3]), UInt8(clamping: params[i + 4]))
+                } else if i + 4 < rawParams.count, (Int(rawParams[i + 1]) ?? -1) == 2 {
+                    currentFG = .rgb(
+                        UInt8(clamping: Int(rawParams[i + 2]) ?? 0),
+                        UInt8(clamping: Int(rawParams[i + 3]) ?? 0),
+                        UInt8(clamping: Int(rawParams[i + 4]) ?? 0)
+                    )
                     i += 4
                 }
-            case 39:
-                currentFG = .defaultForeground
-            case 40...47:
-                currentBG = .ansi16(UInt8(code - 40))
             case 48:
-                if i + 2 < params.count && params[i + 1] == 5 {
-                    currentBG = .ansi256(UInt8(clamping: params[i + 2]))
+                if i + 2 < rawParams.count, (Int(rawParams[i + 1]) ?? -1) == 5 {
+                    currentBG = .ansi256(UInt8(clamping: Int(rawParams[i + 2]) ?? 0))
                     i += 2
-                } else if i + 4 < params.count && params[i + 1] == 2 {
-                    currentBG = .rgb(UInt8(clamping: params[i + 2]), UInt8(clamping: params[i + 3]), UInt8(clamping: params[i + 4]))
+                } else if i + 4 < rawParams.count, (Int(rawParams[i + 1]) ?? -1) == 2 {
+                    currentBG = .rgb(
+                        UInt8(clamping: Int(rawParams[i + 2]) ?? 0),
+                        UInt8(clamping: Int(rawParams[i + 3]) ?? 0),
+                        UInt8(clamping: Int(rawParams[i + 4]) ?? 0)
+                    )
                     i += 4
                 }
-            case 49:
-                currentBG = .defaultBackground
-            case 90...97:
-                currentFG = .ansi16(UInt8(code - 90 + 8))
-            case 100...107:
-                currentBG = .ansi16(UInt8(code - 100 + 8))
-            default:
+            case 58:
+                if i + 2 < rawParams.count, (Int(rawParams[i + 1]) ?? -1) == 5 {
+                    i += 2
+                } else if i + 4 < rawParams.count, (Int(rawParams[i + 1]) ?? -1) == 2 {
+                    i += 4
+                }
+            case 59:
                 break
+            default:
+                applySGRCode(code)
             }
             i += 1
         }
+    }
+
+    private func applySGRCode(_ code: Int) {
+        switch code {
+        case 0:
+            currentFG = .defaultForeground
+            currentBG = .defaultBackground
+            currentAttrs = []
+        case 1: currentAttrs.insert(.bold)
+        case 2: currentAttrs.insert(.dim)
+        case 3: currentAttrs.insert(.italic)
+        case 4: currentAttrs.insert(.underline)
+        case 7: currentAttrs.insert(.inverse)
+        case 9: currentAttrs.insert(.strikethrough)
+        case 22: currentAttrs.remove([.bold, .dim])
+        case 23: currentAttrs.remove(.italic)
+        case 24: currentAttrs.remove(.underline)
+        case 27: currentAttrs.remove(.inverse)
+        case 29: currentAttrs.remove(.strikethrough)
+        case 30...37:
+            currentFG = .ansi16(UInt8(code - 30))
+        case 39:
+            currentFG = .defaultForeground
+        case 40...47:
+            currentBG = .ansi16(UInt8(code - 40))
+        case 49:
+            currentBG = .defaultBackground
+        case 90...97:
+            currentFG = .ansi16(UInt8(code - 90 + 8))
+        case 100...107:
+            currentBG = .ansi16(UInt8(code - 100 + 8))
+        default:
+            break
+        }
+    }
+
+    private static func parseColonExtendedColor(_ sub: [Int?]) -> TerminalColor? {
+        guard sub.count >= 3, let kind = sub[1] else { return nil }
+        if kind == 5 {
+            return .ansi256(UInt8(clamping: sub[2] ?? 0))
+        }
+        if kind == 2 {
+            // Supports both 38:2:r:g:b and ISO 8613-6 38:2:colorspace:r:g:b (including empty colorspace 38:2::r:g:b).
+            if sub.count >= 6 {
+                return .rgb(
+                    UInt8(clamping: sub[3] ?? 0),
+                    UInt8(clamping: sub[4] ?? 0),
+                    UInt8(clamping: sub[5] ?? 0)
+                )
+            } else if sub.count >= 5 {
+                return .rgb(
+                    UInt8(clamping: sub[2] ?? 0),
+                    UInt8(clamping: sub[3] ?? 0),
+                    UInt8(clamping: sub[4] ?? 0)
+                )
+            }
+        }
+        return nil
     }
 
     private func executeOSC() {
@@ -1336,6 +1475,7 @@ public final class TerminalEmulator: @unchecked Sendable {
         // align their generated color scheme with the terminal theme.
         switch code {
         case 10, 11, 12:
+            guard parts.count >= 2, parts[1] == "?" else { return }
             let kind = code == 10 ? 0 : (code == 11 ? 1 : 2)
             let color: TerminalColor.RGBA
             switch kind {
@@ -1417,6 +1557,10 @@ public final class TerminalEmulator: @unchecked Sendable {
         originMode = false
         mouseReportingEnabled = false
         sgrMouseMode = false
+        synchronizedOutputEnabled = false
+        synchronizedOutputStartedAt = 0
+        frozenSnapshot = nil
+        lastGraphicCharacter = nil
         charsetG0 = .ascii
         charsetG1 = .ascii
         useG1 = false
